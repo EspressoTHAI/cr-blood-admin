@@ -1,0 +1,1926 @@
+import React, { useState, useEffect } from "react";
+import * as XLSX from "xlsx";
+
+function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
+  // 'inbox' | 'outbox' | 'create'
+  const [activeTab, setActiveTab] = useState("inbox");
+  const [refillList, setRefillList] = useState([]);
+  const [outboxList, setOutboxList] = useState([]); // 🎯 รายการประวัติส่งออก (Outbox)
+  const [unreadCount, setUnreadCount] = useState(0);
+  const [selectedIdsForExport, setSelectedIdsForExport] = useState([]);
+
+  // 🎯 Badges Summary สถิติสำหรับ HUB_ADMIN
+  const [hubSummary, setHubSummary] = useState({
+    pendingAckCount: 0,
+    dueSoonCount: 0,
+    transfusedCount: 0,
+  });
+
+  // 🎯 Filter สำหรับ Inbox และ Outbox
+  const [filterStartDate, setFilterStartDate] = useState("");
+  const [filterEndDate, setFilterEndDate] = useState("");
+  const [filterHospitalId, setFilterHospitalId] = useState(""); // 🎯 Filter โรงพยาบาลปลายทาง
+
+  // 🎯 Modal สำหรับบันทึกการจ่ายเลือด (HUB_ADMIN)
+  const [selectedItemForDispense, setSelectedItemForDispense] = useState(null);
+  const [dispenseData, setDispenseData] = useState({
+    bagNumbers: "",
+    dispensedDate: new Date().toISOString().split("T")[0],
+  });
+
+  // 🎯 Modal สำหรับบันทึกการให้เลือดผู้ป่วย (รพ.ปลายทาง)
+  const [selectedItemForTransfuse, setSelectedItemForTransfuse] =
+    useState(null);
+  const [transfuseData, setTransfuseData] = useState({
+    transfusedDate: new Date().toISOString().split("T")[0],
+  });
+
+  // 🎯 Modal แสดง Tracking Timeline
+  const [trackingItem, setTrackingItem] = useState(null);
+
+  // Check สิทธิ์ว่าเป็น HUB_ADMIN หรือไม่
+  const isHubAdmin = user?.role === "HUB_ADMIN" || user?.role === "SUPER_ADMIN";
+
+  // ฟอร์มบันทึกส่งต่อ (รพ.เชียงราย)
+  const [formData, setFormData] = useState({
+    patientIdCard: "",
+    patientName: "",
+    hn: "",
+    bloodType: "O",
+    productCode: "PRC",
+    amount: 1,
+    bagNumbers: "",
+    destinationHospitalId: "",
+    appointmentDate: "",
+    pickupStartDate: "",
+    pickupEndDate: "",
+  });
+
+  const myHospitalId = user?.hospitalId || user?.hospital_id || 1;
+
+  // โหลดรายการ Inbox (สำหรับ รพ.ปลายทาง/ทั่วไป)
+  const loadInboxData = () => {
+    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/inbox/${myHospitalId}`)
+      .then((res) => {
+        if (!res.ok) throw new Error("ดึงข้อมูลไม่สำเร็จ");
+        return res.json();
+      })
+      .then((data) => {
+        setRefillList(data.items || []);
+        setUnreadCount(data.unreadCount || 0);
+      })
+      .catch((err) => console.error("Error loading refills:", err));
+  };
+
+  // 🎯 โหลดรายการ Outbox (ประวัติการส่งออกทั้งหมด สำหรับ HUB_ADMIN)
+  const loadOutboxData = () => {
+    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/outbox/${myHospitalId}`)
+      .then((res) => {
+        if (!res.ok) throw new Error("ดึงข้อมูล Outbox ไม่สำเร็จ");
+        return res.json();
+      })
+      .then((data) => {
+        setOutboxList(data.items || data || []);
+      })
+      .catch((err) => console.error("Error loading outbox:", err));
+  };
+
+  // 🎯 โหลด Badges สรุปสถิติ HUB
+  const loadHubSummary = () => {
+    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/hub-summary`)
+      .then((res) => res.json())
+      .then((data) => {
+        setHubSummary({
+          pendingAckCount: data.pendingAckCount || 0,
+          dueSoonCount: data.dueSoonCount || 0,
+          transfusedCount: data.transfusedCount || 0,
+        });
+      })
+      .catch((err) => console.error("Error loading summary:", err));
+  };
+
+  useEffect(() => {
+    loadInboxData();
+    if (isHubAdmin) {
+      loadOutboxData();
+      loadHubSummary();
+    }
+  }, [apiBaseUrl, myHospitalId, isHubAdmin]);
+
+  // 🎯 กรองรายการ Outbox ตามช่วงวันที่ และ โรงพยาบาล
+  const filteredOutboxList = outboxList.filter((item) => {
+    const appDate = item.appointmentDate?.split("T")[0];
+
+    if (filterStartDate && appDate < filterStartDate) return false;
+    if (filterEndDate && appDate > filterEndDate) return false;
+    if (
+      filterHospitalId &&
+      String(item.destinationHospitalId) !== String(filterHospitalId)
+    )
+      return false;
+
+    return true;
+  });
+
+  // 🎯 กรองรายการ Inbox ตามช่วงวันที่
+  const filteredRefillList = refillList.filter((item) => {
+    const appDate = item.appointmentDate?.split("T")[0];
+    if (filterStartDate && appDate < filterStartDate) return false;
+    if (filterEndDate && appDate > filterEndDate) return false;
+    return true;
+  });
+
+  // Submit ฟอร์มสร้างเคสเติมเลือด
+  const handleSubmitRefill = (e) => {
+    e.preventDefault();
+
+    if (!isHubAdmin) {
+      showToast("⚠️ คุณไม่มีสิทธิ์สร้างรายการส่งผู้ป่วยเติมเลือด");
+      return;
+    }
+
+    const payload = {
+      ...formData,
+      destinationHospitalId: parseInt(formData.destinationHospitalId, 10) || 0,
+      amount: parseInt(formData.amount, 10) || 1,
+      appointmentDate: formData.appointmentDate
+        ? new Date(formData.appointmentDate).toISOString()
+        : new Date().toISOString(),
+      pickupStartDate: formData.pickupStartDate
+        ? new Date(formData.pickupStartDate).toISOString()
+        : new Date().toISOString(),
+      pickupEndDate: formData.pickupEndDate
+        ? new Date(formData.pickupEndDate).toISOString()
+        : new Date().toISOString(),
+      createdBy: user?.name || user?.username || "Staff",
+    };
+
+    if (!payload.destinationHospitalId) {
+      showToast("⚠️ กรุณาเลือกโรงพยาบาลปลายทาง");
+      return;
+    }
+
+    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/create`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(
+            data.message || `Error ${res.status}: ข้อมูลไม่ถูกต้อง`,
+          );
+        }
+        return data;
+      })
+      .then((data) => {
+        showToast(data.message || "✅ ส่งข้อมูลเติมเลือดเรียบร้อยแล้ว");
+        setActiveTab("outbox");
+        setFormData({
+          patientIdCard: "",
+          patientName: "",
+          hn: "",
+          bloodType: "O",
+          productCode: "PRC",
+          amount: 1,
+          bagNumbers: "",
+          destinationHospitalId: "",
+          appointmentDate: "",
+          pickupStartDate: "",
+          pickupEndDate: "",
+        });
+        loadInboxData();
+        loadOutboxData();
+        loadHubSummary();
+      })
+      .catch((err) =>
+        showToast(`❌ ${err.message || "ไม่สามารถส่งข้อมูลได้"}`),
+      );
+  };
+
+  // 🎯 บันทึกจ่ายเลือด (Dispense Blood)
+  const handleSaveDispense = () => {
+    if (!selectedItemForDispense) return;
+    if (!dispenseData.bagNumbers.trim()) {
+      showToast("⚠️ กรุณากรอกเลขถุงเลือด");
+      return;
+    }
+
+    fetch(
+      `${apiBaseUrl}/api/BloodBank/patient-refill/dispense/${selectedItemForDispense.id}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bagNumbers: dispenseData.bagNumbers,
+          dispensedDate: new Date(dispenseData.dispensedDate).toISOString(),
+          dispensedBy: user?.name || user?.username || "HUB Staff",
+        }),
+      },
+    )
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success || data.message) {
+          showToast("✅ บันทึกการจ่ายเลือดเรียบร้อยแล้ว");
+          setSelectedItemForDispense(null);
+          setDispenseData({
+            bagNumbers: "",
+            dispensedDate: new Date().toISOString().split("T")[0],
+          });
+          loadOutboxData();
+          loadInboxData();
+          loadHubSummary();
+        } else {
+          showToast("❌ เกิดข้อผิดพลาดในการบันทึกจ่ายเลือด");
+        }
+      })
+      .catch(() => showToast("❌ ไม่สามารถบันทึกการจ่ายเลือดได้"));
+  };
+
+  // 🎯 บันทึกการให้เลือดผู้ป่วย (รพ.ปลายทาง)
+  const handleSaveTransfuse = () => {
+    if (!selectedItemForTransfuse) return;
+
+    fetch(
+      `${apiBaseUrl}/api/BloodBank/patient-refill/transfuse/${selectedItemForTransfuse.id}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          transfusedDate: new Date(transfuseData.transfusedDate).toISOString(),
+          transfusedBy: user?.name || user?.username || "Community Staff",
+        }),
+      },
+    )
+      .then((res) => res.json())
+      .then(() => {
+        showToast("✅ บันทึกการให้เลือดผู้ป่วยสำเร็จ");
+        setSelectedItemForTransfuse(null);
+        loadInboxData();
+        if (isHubAdmin) {
+          loadOutboxData();
+          loadHubSummary();
+        }
+      })
+      .catch(() => showToast("❌ บันทึกการให้เลือดไม่สำเร็จ"));
+  };
+
+  const handleAcknowledge = (id) => {
+    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/acknowledge/${id}`, {
+      method: "POST",
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success) {
+          showToast("✅ รับทราบรายการเรียบร้อย");
+          loadInboxData();
+          if (isHubAdmin) loadHubSummary();
+        } else {
+          showToast("❌ เกิดข้อผิดพลาดในการอัปเดตสถานะ");
+        }
+      })
+      .catch(() => showToast("❌ ไม่สามารถอัปเดตสถานะได้"));
+  };
+
+  const toggleSelectRefill = (id) => {
+    if (selectedIdsForExport.includes(id)) {
+      setSelectedIdsForExport(
+        selectedIdsForExport.filter((item) => item !== id),
+      );
+    } else {
+      setSelectedIdsForExport([...selectedIdsForExport, id]);
+    }
+  };
+
+  const handleExportExcel = (targetList = filteredRefillList) => {
+    const selectedItems = targetList.filter((item) =>
+      selectedIdsForExport.includes(item.id),
+    );
+
+    if (selectedItems.length === 0) {
+      showToast("⚠️ กรุณาเลือกรายการคนไข้อย่างน้อย 1 รายการเพื่อ Export Excel");
+      return;
+    }
+
+    const excelData = selectedItems.map((item, index) => ({
+      ลำดับที่: index + 1,
+      เลขบัตรประชาชน: item.patientIdCard,
+      HN: item.hn || "-",
+      "ชื่อ-นามสกุล ผู้ป่วย": item.patientName,
+      หมู่เลือด: item.bloodType,
+      ชนิดเลือด: item.productCode,
+      "จำนวน (ถุง)": item.amount,
+      เลขถุงเลือด: item.bagNumbers || "ยังไม่ได้บันทึก",
+      "รพ. ปลายทาง": item.destinationHospitalName,
+      วันที่นัดมาเติม: item.appointmentDate?.split("T")[0],
+      วันที่เริ่มรับได้: item.pickupStartDate?.split("T")[0],
+      วันที่สุดท้ายที่รับได้: item.pickupEndDate?.split("T")[0],
+      วันที่จ่ายเลือด: item.dispensedDate?.split("T")[0] || "-",
+      วันที่ให้เลือดผู้ป่วย: item.transfusedDate?.split("T")[0] || "-",
+      สถานะ:
+        item.status === "Transfused"
+          ? "ให้เลือดผู้ป่วยสำเร็จ"
+          : item.status === "Dispensed"
+            ? "จ่ายเลือดแล้ว"
+            : item.status === "Pending"
+              ? "รอรับทราบ"
+              : "รับทราบแล้ว",
+    }));
+
+    const worksheet = XLSX.utils.json_to_sheet(excelData);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(workbook, worksheet, "รายการส่งต่อเติมเลือด");
+
+    const dateStr = new Date().toISOString().split("T")[0];
+    XLSX.writeFile(workbook, `ใบนำส่งเติมเลือด_พขร_${dateStr}.xlsx`);
+    showToast("✅ Export Excel เรียบร้อยแล้ว");
+  };
+
+  const handlePrintForm = () => {
+    if (selectedIdsForExport.length === 0) {
+      showToast("⚠️ กรุณาเลือกรายการคนไข้อย่างน้อย 1 รายการเพื่อออกใบนำส่ง");
+      return;
+    }
+    window.print();
+  };
+
+  // Helper สำหรับแปลงสีป้ายสถานะ
+  const renderStatusBadge = (status) => {
+    switch (status) {
+      case "Pending":
+        return (
+          <span
+            style={{
+              padding: "4px 8px",
+              borderRadius: "4px",
+              fontSize: "11px",
+              fontWeight: "bold",
+              background: "#fef3c7",
+              color: "#d97706",
+            }}
+          >
+            ⏳ รอรับทราบ
+          </span>
+        );
+      case "Acknowledged":
+        return (
+          <span
+            style={{
+              padding: "4px 8px",
+              borderRadius: "4px",
+              fontSize: "11px",
+              fontWeight: "bold",
+              background: "#e0f2fe",
+              color: "#0369a1",
+            }}
+          >
+            📩 รับทราบแล้ว
+          </span>
+        );
+      case "Dispensed":
+        return (
+          <span
+            style={{
+              padding: "4px 8px",
+              borderRadius: "4px",
+              fontSize: "11px",
+              fontWeight: "bold",
+              background: "#dbeafe",
+              color: "#1e40af",
+            }}
+          >
+            🚚 จ่ายเลือดแล้ว
+          </span>
+        );
+      case "Transfused":
+        return (
+          <span
+            style={{
+              padding: "4px 8px",
+              borderRadius: "4px",
+              fontSize: "11px",
+              fontWeight: "bold",
+              background: "#dcfce7",
+              color: "#15803d",
+            }}
+          >
+            💉 ให้เลือดสำเร็จ
+          </span>
+        );
+      default:
+        return <span>{status}</span>;
+    }
+  };
+
+  return (
+    <div className="tab-core" style={{ padding: "20px" }}>
+      {/* CSS สำหรับการพิมพ์ A4 แนวนอน + บังคับใช้ฟอนต์ราชการ */}
+      <style>
+        {`
+          @import url('https://fonts.googleapis.com/css2?family=TH+Sarabun+New:wght@400;700&display=swap');
+
+          @media print {
+            @page {
+              size: A4 landscape;
+              margin: 10mm;
+            }
+
+            html, body {
+              margin: 0 !important;
+              padding: 0 !important;
+              background: white !important;
+              font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Angsana New', 'AngsanaUPC', sans-serif !important;
+            }
+
+            .tab-core > *:not(#printable-refill-doc) {
+              display: none !important;
+            }
+
+            #printable-refill-doc, #printable-refill-doc * {
+              font-family: 'TH Sarabun New', 'TH Sarabun PSK', 'Angsana New', 'AngsanaUPC', sans-serif !important;
+              color: #000 !important;
+            }
+
+            #printable-refill-doc {
+              display: block !important;
+              position: absolute;
+              top: 0;
+              left: 0;
+              width: 100%;
+              height: auto;
+              background: white;
+              box-sizing: border-box;
+              padding: 0;
+              margin: 0;
+              font-size: 16pt !important;
+            }
+
+            #printable-refill-doc h2 { font-size: 22pt !important; font-weight: bold !important; }
+            #printable-refill-doc p { font-size: 16pt !important; }
+            #printable-refill-doc table th { font-size: 16pt !important; font-weight: bold !important; padding: 6px !important; }
+            #printable-refill-doc table td { font-size: 15pt !important; padding: 6px !important; }
+
+            tr { page-break-inside: avoid; }
+            table { page-break-inside: auto; }
+          }
+        `}
+      </style>
+
+      {/* 🎯 Badges Summary การ์ดแจ้งเตือนสถิติ 3 ใบด้านบน (เฉพาะ HUB_ADMIN) */}
+      {isHubAdmin && (
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "1fr 1fr 1fr",
+            gap: "15px",
+            marginBottom: "20px",
+          }}
+        >
+          <div
+            style={{
+              background: "#fffbebf5",
+              padding: "15px",
+              borderRadius: "8px",
+              border: "1px solid #fef3c7",
+              display: "flex",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <span style={{ fontSize: "28px" }}>🟡</span>
+            <div>
+              <div
+                style={{
+                  fontSize: "22px",
+                  fontWeight: "bold",
+                  color: "#b45309",
+                }}
+              >
+                {hubSummary.pendingAckCount}
+              </div>
+              <div style={{ fontSize: "13px", color: "#78350f" }}>
+                รพ. ปลายทาง ค้างกดรับทราบ
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: "#fef2f2",
+              padding: "15px",
+              borderRadius: "8px",
+              border: "1px solid #fecaca",
+              display: "flex",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <span style={{ fontSize: "28px" }}>⏰</span>
+            <div>
+              <div
+                style={{
+                  fontSize: "22px",
+                  fontWeight: "bold",
+                  color: "#dc2626",
+                }}
+              >
+                {hubSummary.dueSoonCount}
+              </div>
+              <div style={{ fontSize: "13px", color: "#991b1b" }}>
+                ใกล้ถึงวันนัด (ค้างจ่าย/รับ)
+              </div>
+            </div>
+          </div>
+
+          <div
+            style={{
+              background: "#f0fdf4",
+              padding: "15px",
+              borderRadius: "8px",
+              border: "1px solid #bbf7d0",
+              display: "flex",
+              alignItems: "center",
+              gap: "12px",
+            }}
+          >
+            <span style={{ fontSize: "28px" }}>💉</span>
+            <div>
+              <div
+                style={{
+                  fontSize: "22px",
+                  fontWeight: "bold",
+                  color: "#16a34a",
+                }}
+              >
+                {hubSummary.transfusedCount}
+              </div>
+              <div style={{ fontSize: "13px", color: "#14532d" }}>
+                ให้เลือดผู้ป่วยเสร็จสิ้นแล้ว
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* แถบ Tab เมนูหลัก */}
+      <div
+        style={{
+          display: "flex",
+          gap: "12px",
+          marginBottom: "20px",
+          borderBottom: "2px solid #e2e8f0",
+          paddingBottom: "10px",
+        }}
+      >
+        <button
+          onClick={() => setActiveTab("inbox")}
+          style={{
+            padding: "10px 18px",
+            borderRadius: "8px",
+            border: "none",
+            background: activeTab === "inbox" ? "#2563eb" : "#f1f5f9",
+            color: activeTab === "inbox" ? "#fff" : "#475569",
+            fontWeight: "bold",
+            cursor: "pointer",
+            position: "relative",
+          }}
+        >
+          📥 รายการส่งต่อเติมเลือด (Inbox)
+          {unreadCount > 0 && (
+            <span
+              style={{
+                position: "absolute",
+                top: "-5px",
+                right: "-5px",
+                background: "#ef4444",
+                color: "#fff",
+                borderRadius: "50%",
+                padding: "2px 7px",
+                fontSize: "11px",
+                fontWeight: "bold",
+              }}
+            >
+              {unreadCount}
+            </span>
+          )}
+        </button>
+
+        {/* 🎯 ปุ่มเฉพาะ HUB_ADMIN: ดูประวัติการส่งออก (Outbox) */}
+        {isHubAdmin && (
+          <button
+            onClick={() => setActiveTab("outbox")}
+            style={{
+              padding: "10px 18px",
+              borderRadius: "8px",
+              border: "none",
+              background: activeTab === "outbox" ? "#2563eb" : "#f1f5f9",
+              color: activeTab === "outbox" ? "#fff" : "#475569",
+              fontWeight: "bold",
+              cursor: "pointer",
+            }}
+          >
+            📤 ประวัติการส่งผู้ป่วยเติมเลือด (Outbox)
+          </button>
+        )}
+
+        {/* 🎯 ปุ่มเฉพาะ HUB_ADMIN: สร้างรายการใหม่ */}
+        {isHubAdmin && (
+          <button
+            onClick={() => setActiveTab("create")}
+            style={{
+              padding: "10px 18px",
+              borderRadius: "8px",
+              border: "none",
+              background: activeTab === "create" ? "#2563eb" : "#f1f5f9",
+              color: activeTab === "create" ? "#fff" : "#475569",
+              fontWeight: "bold",
+              cursor: "pointer",
+            }}
+          >
+            ➕ สร้างรายการส่งผู้ป่วยเติมเลือด
+          </button>
+        )}
+      </div>
+
+      {/* ========================================================================= */}
+      {/* 🎯 TAB 1: OUTBOX - ประวัติส่งออก + บันทึกจ่ายเลือด (สำหรับ HUB_ADMIN) */}
+      {/* ========================================================================= */}
+      {activeTab === "outbox" && isHubAdmin && (
+        <div>
+          {/* Filter ประวัติส่งออก */}
+          <div
+            style={{
+              background: "#f8fafc",
+              padding: "15px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              marginBottom: "15px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span
+                style={{
+                  fontWeight: "bold",
+                  fontSize: "14px",
+                  color: "#334155",
+                }}
+              >
+                🔍 ตัวกรองประวัติการส่งออก:
+              </span>
+
+              {/* Filter วันที่ */}
+              <input
+                type="date"
+                value={filterStartDate}
+                onChange={(e) => setFilterStartDate(e.target.value)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                }}
+              />
+              <span style={{ color: "#64748b" }}>ถึง</span>
+              <input
+                type="date"
+                value={filterEndDate}
+                onChange={(e) => setFilterEndDate(e.target.value)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                }}
+              />
+
+              {/* Filter เลือก รพ. ปลายทาง */}
+              <select
+                value={filterHospitalId}
+                onChange={(e) => setFilterHospitalId(e.target.value)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                }}
+              >
+                <option value="">-- แสดงทุกโรงพยาบาลปลายทาง --</option>
+                {hospitals.map((h) => (
+                  <option
+                    key={h.id || h.hospitalId}
+                    value={h.id || h.hospitalId}
+                  >
+                    {h.name || h.hospitalName}
+                  </option>
+                ))}
+              </select>
+
+              {(filterStartDate || filterEndDate || filterHospitalId) && (
+                <button
+                  onClick={() => {
+                    setFilterStartDate("");
+                    setFilterEndDate("");
+                    setFilterHospitalId("");
+                  }}
+                  style={{
+                    padding: "6px 12px",
+                    background: "#94a3b8",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    cursor: "pointer",
+                  }}
+                >
+                  🔄 ล้างการกรอง
+                </button>
+              )}
+            </div>
+
+            <div style={{ fontSize: "13px", color: "#64748b" }}>
+              พบข้อมูล {filteredOutboxList.length} จาก {outboxList.length}{" "}
+              รายการ
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: "15px",
+            }}
+          >
+            <h3 style={{ margin: 0, color: "#1e293b" }}>
+              📤 รายการส่งผู้ป่วยเติมเลือดที่ รพ.เชียงรายฯ ส่งออกแล้ว
+            </h3>
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button
+                onClick={() => handleExportExcel(filteredOutboxList)}
+                style={{
+                  padding: "8px 14px",
+                  background: "#16a34a",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "6px",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                📊 Export Excel ({selectedIdsForExport.length})
+              </button>
+              <button
+                onClick={handlePrintForm}
+                style={{
+                  padding: "8px 14px",
+                  background: "#2563eb",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "6px",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                🖨️ พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})
+              </button>
+            </div>
+          </div>
+
+          <table className="modern-white-table" style={{ width: "100%" }}>
+            <thead>
+              <tr style={{ background: "#f8fafc" }}>
+                <th style={{ padding: "10px" }}>เลือก</th>
+                <th style={{ padding: "10px" }}>วันที่นัด</th>
+                <th style={{ padding: "10px" }}>ชื่อผู้ป่วย / เลขบัตร</th>
+                <th style={{ padding: "10px" }}>ส่วนประกอบเลือด</th>
+                <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
+                <th style={{ padding: "10px" }}>เลขถุงเลือด</th>
+                <th style={{ padding: "10px" }}>วันที่จ่ายเลือด</th>
+                <th style={{ padding: "10px" }}>สถานะ / การดำเนินการ</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredOutboxList.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan="8"
+                    style={{
+                      textAlign: "center",
+                      padding: "20px",
+                      color: "#64748b",
+                    }}
+                  >
+                    ไม่พบรายการส่งตัวเติมเลือด
+                  </td>
+                </tr>
+              ) : (
+                filteredOutboxList.map((item, idx) => (
+                  <tr key={item.id || idx}>
+                    <td style={{ textAlign: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedIdsForExport.includes(item.id)}
+                        onChange={() => toggleSelectRefill(item.id)}
+                      />
+                    </td>
+                    <td>
+                      <strong>{item.appointmentDate?.split("T")[0]}</strong>
+                    </td>
+                    <td>
+                      <div style={{ fontWeight: "bold" }}>
+                        {item.patientName}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        {item.patientIdCard} {item.hn && `(${item.hn})`}
+                      </div>
+                    </td>
+                    <td>
+                      {item.productCode} หมู่ {item.bloodType} ({item.amount}{" "}
+                      ถุง)
+                    </td>
+                    <td>{item.destinationHospitalName}</td>
+                    <td>
+                      {item.bagNumbers ? (
+                        <span style={{ color: "#2563eb", fontWeight: "bold" }}>
+                          {item.bagNumbers}
+                        </span>
+                      ) : (
+                        <span style={{ color: "#94a3b8", fontSize: "12px" }}>
+                          ยังไม่ได้ระบุ
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      {item.dispensedDate
+                        ? item.dispensedDate.split("T")[0]
+                        : "-"}
+                    </td>
+                    <td>
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "6px",
+                          alignItems: "center",
+                        }}
+                      >
+                        <button
+                          onClick={() => setTrackingItem(item)}
+                          style={{
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            background: "#64748b",
+                            color: "#fff",
+                            border: "none",
+                            fontSize: "11px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          📍 Tracking
+                        </button>
+                        {item.status !== "Dispensed" &&
+                        item.status !== "Transfused" ? (
+                          <button
+                            onClick={() => {
+                              setSelectedItemForDispense(item);
+                              setDispenseData({
+                                bagNumbers: item.bagNumbers || "",
+                                dispensedDate: new Date()
+                                  .toISOString()
+                                  .split("T")[0],
+                              });
+                            }}
+                            style={{
+                              padding: "5px 10px",
+                              borderRadius: "5px",
+                              background: "#dc2626",
+                              color: "#fff",
+                              border: "none",
+                              fontSize: "11px",
+                              fontWeight: "bold",
+                              cursor: "pointer",
+                            }}
+                          >
+                            🩸 บันทึกจ่ายเลือด
+                          </button>
+                        ) : (
+                          renderStatusBadge(item.status)
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 2: INBOX - สำหรับรับรายการ (รพ.ปลายทาง) */}
+      {/* ========================================================================= */}
+      {activeTab === "inbox" && (
+        <div>
+          <div
+            style={{
+              background: "#f8fafc",
+              padding: "15px",
+              borderRadius: "8px",
+              border: "1px solid #e2e8f0",
+              marginBottom: "15px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              flexWrap: "wrap",
+              gap: "10px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "10px",
+                flexWrap: "wrap",
+              }}
+            >
+              <span
+                style={{
+                  fontWeight: "bold",
+                  fontSize: "14px",
+                  color: "#334155",
+                }}
+              >
+                🔍 กรองตามวันที่นัดมาเติม:
+              </span>
+              <input
+                type="date"
+                value={filterStartDate}
+                onChange={(e) => setFilterStartDate(e.target.value)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                }}
+              />
+              <span style={{ color: "#64748b" }}>ถึง</span>
+              <input
+                type="date"
+                value={filterEndDate}
+                onChange={(e) => setFilterEndDate(e.target.value)}
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                }}
+              />
+              {(filterStartDate || filterEndDate) && (
+                <button
+                  onClick={() => {
+                    setFilterStartDate("");
+                    setFilterEndDate("");
+                  }}
+                  style={{
+                    padding: "6px 12px",
+                    background: "#94a3b8",
+                    color: "#fff",
+                    border: "none",
+                    borderRadius: "6px",
+                    fontSize: "12px",
+                    cursor: "pointer",
+                  }}
+                >
+                  🔄 ล้างการกรอง
+                </button>
+              )}
+            </div>
+
+            <div style={{ fontSize: "13px", color: "#64748b" }}>
+              แสดงข้อมูล {filteredRefillList.length} จาก {refillList.length}{" "}
+              รายการ
+            </div>
+          </div>
+
+          <div
+            style={{
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              marginBottom: "15px",
+            }}
+          >
+            <h3 style={{ margin: 0, color: "#1e293b" }}>
+              📋 รายชื่อผู้ป่วยนัดเติมเลือด ณ โรงพยาบาลเครือข่าย
+            </h3>
+            <div style={{ display: "flex", gap: "10px" }}>
+              <button
+                onClick={() => handleExportExcel(filteredRefillList)}
+                style={{
+                  padding: "8px 14px",
+                  background: "#16a34a",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "6px",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                📊 Export Excel ({selectedIdsForExport.length})
+              </button>
+              <button
+                onClick={handlePrintForm}
+                style={{
+                  padding: "8px 14px",
+                  background: "#2563eb",
+                  color: "#fff",
+                  border: "none",
+                  borderRadius: "6px",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                🖨️ พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})
+              </button>
+            </div>
+          </div>
+
+          <table className="modern-white-table" style={{ width: "100%" }}>
+            <thead>
+              <tr style={{ background: "#f8fafc" }}>
+                <th style={{ padding: "10px" }}>เลือก</th>
+                <th style={{ padding: "10px" }}>ลำดับที่</th>
+                <th style={{ padding: "10px" }}>วันที่นัดมาเติม</th>
+                <th style={{ padding: "10px" }}>ช่วงวันที่รับเลือดได้</th>
+                <th style={{ padding: "10px" }}>เลขบัตรประชาชน / HN</th>
+                <th style={{ padding: "10px" }}>ชื่อผู้รับบริการ</th>
+                <th style={{ padding: "10px" }}>ส่วนประกอบเลือด</th>
+                <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
+                <th style={{ padding: "10px" }}>สถานะ / แอคชัน</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredRefillList.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan="9"
+                    style={{
+                      textAlign: "center",
+                      padding: "20px",
+                      color: "#64748b",
+                    }}
+                  >
+                    ไม่พบข้อมูลรายการส่งต่อเติมเลือด
+                  </td>
+                </tr>
+              ) : (
+                filteredRefillList.map((item, idx) => (
+                  <tr key={item.id || idx}>
+                    <td style={{ textAlign: "center" }}>
+                      <input
+                        type="checkbox"
+                        checked={selectedIdsForExport.includes(item.id)}
+                        onChange={() => toggleSelectRefill(item.id)}
+                      />
+                    </td>
+                    <td>{idx + 1}</td>
+                    <td>
+                      <strong>{item.appointmentDate?.split("T")[0]}</strong>
+                    </td>
+                    <td style={{ fontSize: "12px", color: "#2563eb" }}>
+                      {item.pickupStartDate?.split("T")[0]} ถึง{" "}
+                      {item.pickupEndDate?.split("T")[0]}
+                    </td>
+                    <td>
+                      {item.patientIdCard} {item.hn && `(${item.hn})`}
+                    </td>
+                    <td style={{ fontWeight: "bold" }}>{item.patientName}</td>
+                    <td>
+                      {item.productCode} หมู่ {item.bloodType} ({item.amount}{" "}
+                      ถุง)
+                    </td>
+                    <td>{item.destinationHospitalName}</td>
+                    <td>
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "6px",
+                          alignItems: "center",
+                        }}
+                      >
+                        <button
+                          onClick={() => setTrackingItem(item)}
+                          style={{
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            background: "#64748b",
+                            color: "#fff",
+                            border: "none",
+                            fontSize: "11px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          📍 Tracking
+                        </button>
+
+                        {item.status === "Pending" && (
+                          <button
+                            onClick={() => handleAcknowledge(item.id)}
+                            style={{
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              fontSize: "11px",
+                              fontWeight: "bold",
+                              background: "#fef3c7",
+                              color: "#d97706",
+                              border: "1px solid #f59e0b",
+                              cursor: "pointer",
+                            }}
+                          >
+                            ⏳ รอรับทราบ (กดเพื่อรับทราบ)
+                          </button>
+                        )}
+
+                        {item.status === "Dispensed" && (
+                          <button
+                            onClick={() => {
+                              setSelectedItemForTransfuse(item);
+                              setTransfuseData({
+                                transfusedDate: new Date()
+                                  .toISOString()
+                                  .split("T")[0],
+                              });
+                            }}
+                            style={{
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              fontSize: "11px",
+                              background: "#16a34a",
+                              color: "#fff",
+                              border: "none",
+                              fontWeight: "bold",
+                              cursor: "pointer",
+                            }}
+                          >
+                            💉 ให้เลือดผู้ป่วย
+                          </button>
+                        )}
+
+                        {item.status !== "Pending" &&
+                          item.status !== "Dispensed" &&
+                          renderStatusBadge(item.status)}
+                      </div>
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* TAB 3: CREATE FORM - สร้างรายการส่งตัว (เฉพาะ HUB_ADMIN) */}
+      {/* ========================================================================= */}
+      {activeTab === "create" && isHubAdmin && (
+        <form
+          onSubmit={handleSubmitRefill}
+          style={{
+            background: "#fff",
+            padding: "20px",
+            borderRadius: "10px",
+            border: "1px solid #e2e8f0",
+            maxWidth: "700px",
+          }}
+        >
+          <h3 style={{ marginTop: 0, color: "#1e293b", marginBottom: "15px" }}>
+            📝 กรอกข้อมูลส่งตัวผู้ป่วยกลับไปเติมเลือด
+          </h3>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: "15px",
+              marginBottom: "15px",
+            }}
+          >
+            <div>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                เลขบัตรประชาชน (13 หลัก)*:
+              </label>
+              <input
+                type="text"
+                required
+                maxLength="13"
+                value={formData.patientIdCard}
+                onChange={(e) =>
+                  setFormData({ ...formData, patientIdCard: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                HN:
+              </label>
+              <input
+                type="text"
+                value={formData.hn}
+                onChange={(e) =>
+                  setFormData({ ...formData, hn: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ marginBottom: "15px" }}>
+            <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+              ชื่อ-นามสกุล ผู้รับบริการ*:
+            </label>
+            <input
+              type="text"
+              required
+              value={formData.patientName}
+              onChange={(e) =>
+                setFormData({ ...formData, patientName: e.target.value })
+              }
+              style={{
+                width: "100%",
+                padding: "8px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                marginTop: "4px",
+              }}
+            />
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr 1fr",
+              gap: "15px",
+              marginBottom: "15px",
+            }}
+          >
+            <div>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                หมู่เลือด*:
+              </label>
+              <select
+                value={formData.bloodType}
+                onChange={(e) =>
+                  setFormData({ ...formData, bloodType: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              >
+                <option value="O">O</option>
+                <option value="A">A</option>
+                <option value="B">B</option>
+                <option value="AB">AB</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                ชนิดผลิตภัณฑ์*:
+              </label>
+              <input
+                type="text"
+                required
+                value={formData.productCode}
+                onChange={(e) =>
+                  setFormData({ ...formData, productCode: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                จำนวน (ถุง)*:
+              </label>
+              <input
+                type="number"
+                min="1"
+                required
+                value={formData.amount}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    amount: parseInt(e.target.value) || 1,
+                  })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+          </div>
+
+          <div style={{ marginBottom: "15px" }}>
+            <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+              โรงพยาบาลปลายทางที่จะไปเติมเลือด*:
+            </label>
+            <select
+              required
+              value={formData.destinationHospitalId}
+              onChange={(e) =>
+                setFormData({
+                  ...formData,
+                  destinationHospitalId: e.target.value,
+                })
+              }
+              style={{
+                width: "100%",
+                padding: "8px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                marginTop: "4px",
+              }}
+            >
+              <option value="">-- เลือกโรงพยาบาลปลายทาง --</option>
+              {hospitals.map((h) => (
+                <option key={h.id || h.hospitalId} value={h.id || h.hospitalId}>
+                  {h.name || h.hospitalName}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr 1fr",
+              gap: "15px",
+              marginBottom: "20px",
+            }}
+          >
+            <div>
+              <label style={{ fontSize: "12px", fontWeight: "bold" }}>
+                วันที่นัดมาเติม*:
+              </label>
+              <input
+                type="date"
+                required
+                value={formData.appointmentDate}
+                onChange={(e) =>
+                  setFormData({ ...formData, appointmentDate: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: "12px", fontWeight: "bold" }}>
+                เริ่มรับเลือดได้ตั้งแต่*:
+              </label>
+              <input
+                type="date"
+                required
+                value={formData.pickupStartDate}
+                onChange={(e) =>
+                  setFormData({ ...formData, pickupStartDate: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: "12px", fontWeight: "bold" }}>
+                วันที่สุดท้ายที่รับได้*:
+              </label>
+              <input
+                type="date"
+                required
+                value={formData.pickupEndDate}
+                onChange={(e) =>
+                  setFormData({ ...formData, pickupEndDate: e.target.value })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            style={{
+              width: "100%",
+              padding: "12px",
+              background: "#2563eb",
+              color: "#fff",
+              border: "none",
+              borderRadius: "8px",
+              fontWeight: "bold",
+              fontSize: "14px",
+              cursor: "pointer",
+            }}
+          >
+            🚀 บันทึกและส่งข้อมูลเข้า Inbox โรงพยาบาลปลายทาง
+          </button>
+        </form>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 🎯 MODAL: TRACKING TIMELINE (ระบบติดตามสถานะ) */}
+      {/* ========================================================================= */}
+      {trackingItem && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              background: "#fff",
+              padding: "25px",
+              borderRadius: "10px",
+              width: "500px",
+              boxShadow: "0 10px 25px rgba(0,0,0,0.2)",
+            }}
+          >
+            <h3 style={{ marginTop: 0, color: "#1e293b" }}>
+              📍 สถานะการติดตามการส่งตัวเติมเลือด
+            </h3>
+            <p style={{ fontSize: "13px", color: "#64748b" }}>
+              ผู้ป่วย: <strong>{trackingItem.patientName}</strong> (
+              {trackingItem.productCode} หมู่ {trackingItem.bloodType})
+            </p>
+
+            <div
+              style={{
+                margin: "20px 0",
+                paddingLeft: "15px",
+                borderLeft: "3px solid #2563eb",
+              }}
+            >
+              <div style={{ marginBottom: "15px" }}>
+                <div style={{ fontWeight: "bold", color: "#1e293b" }}>
+                  1. 📝 สร้างรายการส่งตัว
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b" }}>
+                  โดย: {trackingItem.createdBy} (
+                  {trackingItem.createdAt?.split("T")[0]})
+                </div>
+              </div>
+
+              <div
+                style={{
+                  marginBottom: "15px",
+                  opacity: trackingItem.status !== "Pending" ? 1 : 0.4,
+                }}
+              >
+                <div style={{ fontWeight: "bold", color: "#1e293b" }}>
+                  2. 📩 รพ.ปลายทาง รับทราบเคสแล้ว
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b" }}>
+                  สถานะ:{" "}
+                  {trackingItem.status === "Pending"
+                    ? "รอรับทราบ"
+                    : "รับทราบเรียบร้อย"}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  marginBottom: "15px",
+                  opacity: trackingItem.dispensedDate ? 1 : 0.4,
+                }}
+              >
+                <div style={{ fontWeight: "bold", color: "#1e293b" }}>
+                  3. 🚚 HUB จ่ายเลือดส่งมอบ พขร.
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b" }}>
+                  เลขถุง: {trackingItem.bagNumbers || "-"} | วันที่จ่าย:{" "}
+                  {trackingItem.dispensedDate || "-"}
+                </div>
+              </div>
+
+              <div style={{ opacity: trackingItem.transfusedDate ? 1 : 0.4 }}>
+                <div style={{ fontWeight: "bold", color: "#1e293b" }}>
+                  4. 💉 รพ.ปลายทาง บันทึกให้เลือดผู้ป่วย
+                </div>
+                <div style={{ fontSize: "12px", color: "#64748b" }}>
+                  วันที่ให้เลือด: {trackingItem.transfusedDate || "-"}
+                </div>
+              </div>
+            </div>
+
+            <button
+              onClick={() => setTrackingItem(null)}
+              style={{
+                width: "100%",
+                padding: "8px",
+                background: "#e2e8f0",
+                border: "none",
+                borderRadius: "6px",
+                cursor: "pointer",
+                fontWeight: "bold",
+              }}
+            >
+              ปิดหน้าต่าง
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 🎯 MODAL: ฟอร์มกรอกเลขถุงเลือด + วันที่จ่ายเลือด */}
+      {/* ========================================================================= */}
+      {selectedItemForDispense && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              background: "#fff",
+              padding: "20px",
+              borderRadius: "10px",
+              width: "420px",
+              boxShadow: "0 10px 25px rgba(0,0,0,0.2)",
+            }}
+          >
+            <h3 style={{ marginTop: 0, color: "#1e293b" }}>
+              🩸 บันทึกการจ่ายเลือด
+            </h3>
+            <p style={{ fontSize: "13px", color: "#64748b" }}>
+              ผู้ป่วย: <strong>{selectedItemForDispense.patientName}</strong> (
+              {selectedItemForDispense.productCode} Group{" "}
+              {selectedItemForDispense.bloodType}{" "}
+              {selectedItemForDispense.amount} ถุง)
+            </p>
+
+            <div style={{ marginBottom: "15px" }}>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                เลขถุงเลือด (คั่นด้วยเครื่องหมายจุลภาค ,)*:
+              </label>
+              <input
+                type="text"
+                placeholder="เช่น 6710293, 6710294"
+                value={dispenseData.bagNumbers}
+                onChange={(e) =>
+                  setDispenseData({
+                    ...dispenseData,
+                    bagNumbers: e.target.value,
+                  })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+
+            <div style={{ marginBottom: "20px" }}>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                วันที่จ่ายเลือด*:
+              </label>
+              <input
+                type="date"
+                value={dispenseData.dispensedDate}
+                onChange={(e) =>
+                  setDispenseData({
+                    ...dispenseData,
+                    dispensedDate: e.target.value,
+                  })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+              }}
+            >
+              <button
+                onClick={() => setSelectedItemForDispense(null)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "6px",
+                  background: "#e2e8f0",
+                  border: "none",
+                  cursor: "pointer",
+                }}
+              >
+                ยกเลิก
+              </button>
+              <button
+                onClick={handleSaveDispense}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "6px",
+                  background: "#dc2626",
+                  color: "#fff",
+                  border: "none",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                บันทึกจ่ายเลือด
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 🎯 MODAL: บันทึกการให้เลือดผู้ป่วย (รพ.ชุมชน) */}
+      {/* ========================================================================= */}
+      {selectedItemForTransfuse && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(0,0,0,0.5)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              background: "#fff",
+              padding: "20px",
+              borderRadius: "10px",
+              width: "420px",
+              boxShadow: "0 10px 25px rgba(0,0,0,0.2)",
+            }}
+          >
+            <h3 style={{ marginTop: 0, color: "#1e293b" }}>
+              💉 บันทึกการให้เลือดผู้ป่วย
+            </h3>
+            <p style={{ fontSize: "13px", color: "#64748b" }}>
+              ผู้ป่วย: <strong>{selectedItemForTransfuse.patientName}</strong>{" "}
+              (ถุงเลือด: {selectedItemForTransfuse.bagNumbers || "ไม่ระบุ"})
+            </p>
+            <div style={{ marginBottom: "20px" }}>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                วันที่ให้เลือดผู้ป่วยจริง*:
+              </label>
+              <input
+                type="date"
+                value={transfuseData.transfusedDate}
+                onChange={(e) =>
+                  setTransfuseData({
+                    ...transfuseData,
+                    transfusedDate: e.target.value,
+                  })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+            </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+              }}
+            >
+              <button
+                onClick={() => setSelectedItemForTransfuse(null)}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "6px",
+                  background: "#e2e8f0",
+                  border: "none",
+                  cursor: "pointer",
+                }}
+              >
+                ยกเลิก
+              </button>
+              <button
+                onClick={handleSaveTransfuse}
+                style={{
+                  padding: "8px 16px",
+                  borderRadius: "6px",
+                  background: "#16a34a",
+                  color: "#fff",
+                  border: "none",
+                  fontWeight: "bold",
+                  cursor: "pointer",
+                }}
+              >
+                ยืนยันให้เลือด
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* 🖨️ TEMPLATE เอกสารใบนำส่ง พขร. (แสดงเฉพาะสั่งพิมพ์) */}
+      {/* ========================================================================= */}
+      <div id="printable-refill-doc" style={{ display: "none" }}>
+        <div style={{ textAlign: "center", marginBottom: "20px" }}>
+          <h2 style={{ margin: "0 0 5px 0" }}>
+            ใบนำส่งผู้ป่วยรับบริการเติมเลือด (พขร.)
+          </h2>
+          <p style={{ margin: 0, fontSize: "14px" }}>
+            ระบบสารสนเทศเครือข่ายคลังโลหิต จังหวัดเชียงราย (CRHRBU)
+          </p>
+          <p style={{ margin: "5px 0 0 0", fontSize: "12px", color: "#555" }}>
+            วันที่ออกเอกสาร: {new Date().toLocaleDateString("th-TH")}
+          </p>
+        </div>
+
+        <table
+          style={{
+            width: "100%",
+            borderCollapse: "collapse",
+            marginBottom: "30px",
+          }}
+        >
+          <thead>
+            <tr style={{ background: "#f2f2f2" }}>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                ลำดับ
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                วันที่นัดเติม
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                ช่วงวันที่รับได้
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                เลขบัตรประชาชน / HN
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                ชื่อ-นามสกุล ผู้ป่วย
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                ส่วนประกอบเลือด
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                เลขถุงเลือด
+              </th>
+              <th style={{ border: "1px solid #000", padding: "8px" }}>
+                รพ. ปลายทาง
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {(activeTab === "outbox" ? filteredOutboxList : filteredRefillList)
+              .filter((item) => selectedIdsForExport.includes(item.id))
+              .map((item, idx) => (
+                <tr key={item.id || idx}>
+                  <td style={{ border: "1px solid #000", textAlign: "center" }}>
+                    {idx + 1}
+                  </td>
+                  <td style={{ border: "1px solid #000", textAlign: "center" }}>
+                    {item.appointmentDate?.split("T")[0]}
+                  </td>
+                  <td
+                    style={{
+                      border: "1px solid #000",
+                      textAlign: "center",
+                      fontSize: "11px",
+                    }}
+                  >
+                    {item.pickupStartDate?.split("T")[0]} ถึง{" "}
+                    {item.pickupEndDate?.split("T")[0]}
+                  </td>
+                  <td style={{ border: "1px solid #000" }}>
+                    {item.patientIdCard} {item.hn && `(${item.hn})`}
+                  </td>
+                  <td style={{ border: "1px solid #000", fontWeight: "bold" }}>
+                    {item.patientName}
+                  </td>
+                  <td style={{ border: "1px solid #000", textAlign: "center" }}>
+                    {item.productCode} หมู่ {item.bloodType} ({item.amount} ถุง)
+                  </td>
+                  <td style={{ border: "1px solid #000", textAlign: "center" }}>
+                    {item.bagNumbers || "-"}
+                  </td>
+                  <td style={{ border: "1px solid #000" }}>
+                    {item.destinationHospitalName}
+                  </td>
+                </tr>
+              ))}
+          </tbody>
+        </table>
+
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            marginTop: "25px",
+          }}
+        >
+          <div style={{ textAlign: "center", width: "45%" }}>
+            <p style={{ margin: "4px 0" }}>
+              ลงชื่อ..........................................................ผู้ส่งมอบ
+            </p>
+            <p style={{ margin: "4px 0" }}>
+              (..........................................................)
+            </p>
+            <p style={{ margin: "4px 0" }}>
+              ตำแหน่ง เจ้าหน้าที่ห้องปฏิบัติการคลังเลือด
+            </p>
+          </div>
+          <div style={{ textAlign: "center", width: "45%" }}>
+            <p style={{ margin: "4px 0" }}>
+              ลงชื่อ..........................................................พนักงานขับรถ
+              (พขร.)
+            </p>
+            <p style={{ margin: "4px 0" }}>
+              (..........................................................)
+            </p>
+            <p style={{ margin: "4px 0" }}>
+              วันที่ ........../..................../..........
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default PatientRefillView;

@@ -1,0 +1,402 @@
+/* บรรทัดบนสุดของไฟล์ src/App.css */
+@import url('https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap');
+
+/* บังคับกฎครอบจักรวาลให้ทุกองค์ประกอบเปลี่ยนมาใช้ฟอนต์ Kanit 100% */
+* {
+  font-family: 'Kanit', sans-serif !important;
+}
+
+body {
+  font-family: 'Kanit', sans-serif !important;
+  margin: 0;
+  background-color: #f8fafc;
+}
+
+/* รักษาสไตล์ดั้งเดิมของคุณด้านล่างไว้ตามปกติครับ */
+
+:root {
+  --bg-main: #1e254b;       
+  --bg-sidebar: #141834;
+  --bg-content: #f4f6fa;
+  --card-white: #ffffff;
+  --text-dark: #2d3748;
+  --text-muted: #718096;
+  --danger: #dc2626;
+  --success: #16a34a;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0; padding: 0;
+}
+
+body {
+  font-family: 'Kanit', sans-serif;
+  background-color: var(--bg-main);
+  color: #ffffff;
+  min-height: 100vh;
+}
+
+.admin-root-container {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* --- บาร์ด้านบนสุด (Top Navbar) --- */
+.top-navbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20px 30px;
+  background-color: var(--bg-main);
+}
+.brand-section .logo-icon {
+  font-size: 24px; font-weight: bold; color: #ffffff;
+}
+.breadcrumbs {
+  font-size: 12px; color: #cbd5e1; margin-top: 2px;
+}
+.top-right-controls {
+  display: flex; gap: 15px; align-items: center;
+}
+
+/* บาร์ข้อความแสดงสิทธิ์ทางตัวหนังสือ - ข้อ 3: ไม่ใช่ Dropdown */
+.status-text-badge {
+  background-color: rgba(255, 255, 255, 0.08);
+  padding: 10px 18px;
+  border-radius: 8px;
+  font-size: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  color: #f1f5f9;
+}
+.role-highlight-text {
+  color: #f43f5e;
+  font-weight: bold;
+  background: rgba(244, 63, 94, 0.1);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.sim-toggle-btn {
+  background: #2563eb;
+  border: none; color: white;
+  padding: 10px 16px; border-radius: 6px;
+  cursor: pointer; font-family: 'Kanit', sans-serif;
+  font-weight: 500;
+  transition: 0.2s;
+}
+.sim-toggle-btn:hover { background: #1d4ed8; }
+
+/* --- โครงสร้างการจัดบอดี้งานหลัก --- */
+.main-wrapper {
+  display: flex;
+  padding: 0 20px 20px 20px;
+  flex: 1;
+}
+
+/* แถบควบคุมด้านข้าง - ข้อ 2: ขยายขนาด 290px บังคับเรียงแถวเดี่ยว ไม่แตกบรรทัด */
+.left-sidebar {
+  width: 290px; 
+  padding-right: 20px;
+  flex-shrink: 0;
+}
+.sidebar-menu-list {
+  list-style: none;
+}
+.menu-item {
+  padding: 14px 20px;
+  border-radius: 10px;
+  color: #cbd5e1;
+  cursor: pointer;
+  margin-bottom: 6px;
+  font-size: 15px;
+  white-space: nowrap; /* ห้ามให้ตัวหนังสือหักตกบรรทัด */
+  transition: 0.2s ease-in-out;
+}
+.menu-item:hover, .menu-item.active {
+  background-color: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-weight: 500;
+}
+
+/* แผ่นเพลทหน้าต่างแผ่นกระดาษขาวมนโค้งกล่องครอบคอนเทนต์ */
+.white-content-card {
+  flex: 1;
+  background-color: var(--bg-content);
+  border-radius: 20px;
+  padding: 35px;
+  color: var(--text-dark);
+  overflow-x: hidden;
+}
+
+.page-title-row h2 {
+  font-size: 18px; font-weight: 500; color: #1e293b; margin-bottom: 20px;
+}
+
+/* กล่อง Grid ยอดรวมคลังโลหิตแยกแต่ละอำเภอโรงพยาบาล */
+.dashboard-grid-layout {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(330px, 1fr));
+  gap: 20px;
+}
+.stock-card-white {
+  background: var(--card-white);
+  padding: 20px; border-radius: 12px;
+  box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);
+  border: 1px solid #edf2f7;
+}
+.card-header-line {
+  display: flex; justify-content: space-between;
+  border-bottom: 1px solid #edf2f7; padding-bottom: 10px; margin-bottom: 15px;
+}
+.hosp-type-pill {
+  font-size: 11px; background: #e2e8f0; padding: 2px 8px; border-radius: 8px; color: #475569;
+}
+.blood-badges-flex {
+  display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px;
+}
+.blood-badge-box {
+  background: #f8fafc; border: 1px solid #e2e8f0; text-align: center; padding: 10px; border-radius: 8px;
+}
+.b-grp { font-weight: bold; color: var(--danger); font-size: 15px; }
+.b-val { font-size: 22px; font-weight: 500; color: #0f172a; }
+.b-min { font-size: 10px; color: var(--text-muted); }
+
+/* สภาวะไฟกะพริบวิกฤตเตือนคลังเลือดขาดแคลนต่ำกว่าเกณฑ์ Min Stock */
+.blink-danger-ui {
+  border: 1px solid var(--danger);
+  background-color: #fff5f5;
+  animation: uiBlink 1.4s infinite;
+}
+@keyframes uiBlink { 50% { opacity: 0.4; } }
+
+/* --- โครงสร้างตกแต่งระเบียบตารางพื้นขาวแอดมิน --- */
+.table-container-white {
+  background: var(--card-white); border-radius: 12px; overflow: hidden;
+  border: 1px solid #edf2f7; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);
+  margin-bottom: 20px;
+}
+.modern-white-table {
+  width: 100%; border-collapse: collapse; text-align: left;
+}
+.modern-white-table th {
+  background: #f8fafc; padding: 15px; font-size: 13px; color: var(--text-muted); font-weight: 500;
+  border-bottom: 1px solid #edf2f7;
+}
+.modern-white-table td {
+  padding: 15px; border-bottom: 1px solid #edf2f7; font-size: 14px; color: var(--text-dark);
+}
+.blood-txt-bold { font-weight: bold; color: var(--danger); font-size: 16px; }
+.barcode-txt { font-family: monospace; font-weight: bold; color: #1e3a8a; font-size: 14px; }
+.lab-val-text { background: #f1f5f9; padding: 4px 8px; border-radius: 6px; font-size: 13px; font-weight: 500; }
+.row-is-used { opacity: 0.35; background: #f8fafc; }
+
+/* โครงสร้างตกแต่งแบบฟอร์มขอเลือดทางคลินิกสากล (ข้อ 4) */
+.form-header-title-box {
+  text-align: center; margin-bottom: -1px; background: #1e3a8a; padding: 18px; border-radius: 12px 12px 0 0; color: white;
+}
+.form-title-main { font-size: 20px; font-weight: bold; }
+.form-title-sub { font-size: 13px; opacity: 0.8; margin-top: 4px; }
+.form-container-white-modern {
+  background: #ffffff; padding: 30px; border-radius: 0 0 12px 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05); border: 1px solid #edf2f7;
+}
+.form-section-title {
+  font-size: 15px; font-weight: 500; color: #1e3a8a; margin: 25px 0 12px 0; border-bottom: 2px solid #e2e8f0; padding-bottom: 6px;
+}
+.form-section-title:first-child { margin-top: 0; }
+.form-group-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 18px; }
+.form-group-grid.triple { grid-template-columns: 1fr 1fr 1fr; }
+.input-block label { display: block; margin-bottom: 8px; font-size: 14px; color: #334155; font-weight: 500; }
+.form-control-modern {
+  width: 100%; padding: 10px 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-family: 'Kanit', sans-serif; font-size: 14px; color: #0f172a; background-color: #f8fafc;
+}
+.form-control-modern:focus { border-color: #1e3a8a; background-color: #ffffff; outline: none; }
+.input-unit-group { display: flex; align-items: center; position: relative; }
+.input-unit-group .unit-label { position: absolute; right: 12px; font-size: 13px; color: #64748b; font-weight: 500; }
+.input-unit-group .form-control-modern { padding-right: 50px; }
+
+/* บล็อกจัดคอมโพเนนท์ชนิดของเลือด */
+.component-selection-box { background: #f8fafc; padding: 20px; border-radius: 8px; border: 1px solid #e2e8f0; }
+.blood-product-grid-layout { display: flex; flex-direction: column; gap: 10px; }
+.product-row { display: flex; justify-content: space-between; align-items: center; background: #ffffff; padding: 10px 15px; border-radius: 6px; border: 1px solid #e2e8f0; }
+.product-row.row-disabled { background: #f1f5f9; opacity: 0.6; }
+.product-name { display: flex; align-items: center; gap: 10px; font-weight: 500; }
+.product-qty-input { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #475569; }
+.form-control-modern.inline-qty { width: 70px; text-align: center; padding: 6px; }
+.btn-submit-clinical-form {
+  width: 100%; background-color: #1e3a8a; color: white; border: none; padding: 14px; font-family: 'Kanit', sans-serif; font-size: 15px; font-weight: 500; border-radius: 6px; cursor: pointer; margin-top: 30px; box-shadow: 0 4px 6px -1px rgba(30, 58, 138, 0.2);
+}
+
+/* ส่วนประกอบกล่องข้อมูลทั่วไป */
+.form-container-white { background: var(--card-white); padding: 30px; border-radius: 12px; border: 1px solid #edf2f7; }
+.form-control { width: 100%; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-family: 'Kanit', sans-serif; font-size: 14px; }
+.inventory-inline-form { display: flex; gap: 12px; align-items: center; }
+
+/* แท็กความสำคัญและความเร่งด่วน */
+.urgency-tag.Emergency { background-color: #fee2e2; color: var(--danger); padding: 4px 8px; border-radius: 4px; font-size: 12px; font-weight: 500; }
+.urgency-tag.Normal { background-color: #f0fdf4; color: var(--success); padding: 4px 8px; border-radius: 4px; font-size: 12px; }
+
+.btn-action-primary { background-color: #1e3a8a; color: white; border: none; padding: 10px 16px; border-radius: 6px; cursor: pointer; font-family: 'Kanit', sans-serif; font-size: 13px; }
+.status-pill { font-size: 12px; padding: 4px 10px; border-radius: 12px; font-weight: 500; display: inline-block; }
+.status-pill.Dispatched { background-color: #fef3c7; color: #d97706; }
+.status-pill.Used { background-color: #e2e8f0; color: #475569; }
+.status-pill.Available { background-color: #dcfce7; color: var(--success); }
+
+/* แท็กสิทธิ์เจ้าหน้าที่ (User Level Roles) */
+.role-pill-badge { font-size: 12px; padding: 4px 10px; border-radius: 6px; font-weight: bold; }
+.role-pill-badge.SUPER_ADMIN { background-color: #f3e8ff; color: #7e22ce; }
+.role-pill-badge.HUB_ADMIN { background-color: #fee2e2; color: #b91c1c; }
+.role-pill-badge.COMMUNITY_ADMIN { background-color: #e0f2fe; color: #0369a1; }
+
+.barcode-panel-white { background: var(--card-white); padding: 20px; border-radius: 12px; margin-bottom: 25px; border: 1px solid #edf2f7; }
+.barcode-input-style { flex: 1; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-family: 'Kanit', sans-serif; font-size: 14px; }
+.role-warning-banner { background: #fff7ed; border-left: 5px solid #ea580c; color: #c2410c; padding: 15px; border-radius: 8px; font-size: 14px; }
+.global-toast-ui { position: fixed; top: 20px; right: 20px; background-color: #1e3a8a; color: white; padding: 15px 25px; border-radius: 8px; font-weight: bold; z-index: 10000; box-shadow: 0 10px 15px -3px rgba(0,0,0,0.3); }
+.disabled-text { color: #94a3b8; font-size: 13px; }
+
+/* --- ส่วนเพิ่มเติม: สไตล์หน้าจอ LOGIN (Login Card Interface Design) --- */
+.login-root-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  background-color: #0f172a; /* พื้นหลังสีเข้มลึกเหมือนเมนหลัก */
+  font-family: 'Kanit', sans-serif;
+  padding: 20px;
+}
+
+.login-card-plate {
+  background: #ffffff;
+  padding: 40px;
+  border-radius: 16px;
+  width: 100%;
+  max-width: 460px;
+  box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.3), 0 10px 10px -5px rgba(0, 0, 0, 0.2);
+  color: #1e293b;
+  border-top: 5px solid #dc2626; /* ตัดขอบแดงหลักคลังเลือด */
+}
+
+.login-header-zone {
+  text-align: center;
+  margin-bottom: 30px;
+}
+.login-header-zone h2 {
+  font-size: 26px;
+  font-weight: 700;
+  color: #dc2626;
+}
+.login-header-zone p {
+  font-size: 13px;
+  color: #64748b;
+  margin-top: 6px;
+}
+
+.login-input-block label {
+  display: block;
+  font-size: 14px;
+  font-weight: 500;
+  color: #334155;
+  margin-bottom: 8px;
+}
+.login-control {
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background-color: #f8fafc;
+  font-family: 'Kanit', sans-serif;
+  font-size: 14px;
+  color: #0f172a;
+  transition: 0.2s;
+}
+.login-control:focus {
+  border-color: #1e3a8a;
+  background-color: #ffffff;
+  outline: none;
+}
+
+.btn-login-submit {
+  width: 100%;
+  background-color: #1e3a8a;
+  color: white;
+  border: none;
+  padding: 14px;
+  font-family: 'Kanit', sans-serif;
+  font-size: 15px;
+  font-weight: 500;
+  border-radius: 6px;
+  cursor: pointer;
+  margin-top: 25px;
+  transition: 0.2s;
+}
+.btn-login-submit:hover {
+  background-color: #14285f;
+}
+
+.login-footer-hint {
+  font-size: 11px;
+  color: #94a3b8;
+  text-align: center;
+  margin-top: 20px;
+  line-height: 1.5;
+}
+
+.logout-btn {
+  background-color: #ef4444;
+  color: white;
+  border: none;
+  padding: 6px 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-family: 'Kanit', sans-serif;
+  font-size: 13px;
+}
+.logout-btn:hover {
+  background-color: #b91c1c;
+}
+.row-emergency-highlight { background-color: #fff5f5 !important; }
+.urgency-tag.critical { background: #e53e3e; color: white; padding: 4px 8px; border-radius: 4px; font-weight: bold; }
+.urgency-tag.normal { background: #edf2f7; color: #4a5568; padding: 4px 8px; border-radius: 4px; }
+.blood-group-circle { background: #e53e3e; color: white; display: inline-block; width: 28px; height: 28px; border-radius: 50%; text-align: center; line-height: 28px; font-weight: bold; }
+.issued-bag-serial { background: #fff5f5; border: 1px solid #feb2b2; color: #c53030; padding: 2px 8px; border-radius: 4px; margin-right: 6px; font-family: 'Courier New', Courier, monospace; font-weight: bold; font-size: 0.9em; display: inline-block; }
+.status-pill.approved { background: #c6f6d5; color: #22543d; padding: 4px 10px; border-radius: 12px; font-weight: bold; }
+/* CSS สำหรับจัดการการพิมพ์กระดาษ A4 */
+@media print {
+  /* ซ่อนส่วนที่ไม่เกี่ยวข้องทั้งหมด เช่น Sidebar, Header, ปุ่มกด */
+  body * {
+    visibility: hidden;
+  }
+  
+  /* แสดงเฉพาะพื้นที่เอกสารพิมพ์เท่านั้น */
+  #printable-refill-doc, #printable-refill-doc * {
+    visibility: visible;
+  }
+  
+  #printable-refill-doc {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 20px;
+    background: #fff;
+    color: #000;
+  }
+
+  /* ตั้งค่าหน้ากระดาษ */
+  @page {
+    size: A4 portrait;
+    margin: 15mm;
+  }
+
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  th, td {
+    border: 1px solid #000 !important;
+    padding: 6px 8px !important;
+    font-size: 12pt !important;
+  }
+  
+}
