@@ -86,13 +86,6 @@ function formatDate(value, includeTime = false) {
     : { dateStyle: "medium" });
 }
 
-function maskPatientName(name) {
-  if (!name) return "—";
-  return String(name).trim().split(/\s+/).map((part) => (
-    part.length > 2 ? `${part[0]}•••${part[part.length - 1]}` : `${part[0] || ""}•`
-  )).join(" ");
-}
-
 function StatusBadge({ status }) {
   const meta = STATUS_META[status] || { label: status || "ไม่ระบุสถานะ", tone: "gray" };
   return <span className={`pov-status pov-status-${meta.tone}`}>{meta.label}</span>;
@@ -251,7 +244,8 @@ export default function ProvincialOverviewReport({
       "วันที่ยื่น": formatDate(request.createdAt, true),
       "โรงพยาบาล": request.hospitalName,
       "ประเภทคำขอ": request.requestType === "Patient" ? "ผู้ป่วย" : "สำรองคลัง",
-      "ผู้ป่วย": maskPatientName(request.patientName),
+      // ชื่อผู้ป่วยถูก mask ที่ API แล้ว (ชื่อแรก + อักษรแรกของนามสกุล)
+      "ผู้ป่วย": request.patientName || "—",
       "ผลิตภัณฑ์": request.productCode || "—",
       "หมู่เลือด": request.bloodType || "—",
       "จำนวนที่ขอ": request.amount ?? 0,
@@ -495,16 +489,19 @@ export default function ProvincialOverviewReport({
               <article className="pov-kpi-card">
                 <span className="pov-kpi-number">ข้อ 1</span>
                 <h4>รับบริจาคและส่งต่อเลือดญาติจาก รพช. อย่างน้อย 2 ใน 5 รพ.</h4>
-                <small>วัดจาก: รพช. ที่มีการลงทะเบียนญาติอย่างน้อย 1 รายการ</small>
+                <small>วัดจาก: รพช. และ รพ.Node ที่มีญาติบริจาคแล้ว (มีเลขถุงหรือวันที่บริจาค) อย่างน้อย 1 คน</small>
                 {kpi2569?.scope === "network" ? (
                   <>
-                    <strong className="pov-summary-value">{numberFmt(kpi2569.communityHospitalsWithDonorRegistration)} แห่ง จาก รพช. ในระบบ {numberFmt(kpi2569.communityHospitalCount ?? kpi2569.communityHospitalsTotal)} แห่ง</strong>
-                    <small>เป้า: อย่างน้อย 2 ใน 5 รพช. · {kpi2569.passed ? "✓ ผ่านเป้า" : "✕ ยังไม่ผ่านเป้า"}</small>
+                    {/* อ่านต่อกันเป็น "รพ.ในเครือข่ายที่มีญาติบริจาค X แห่ง จาก Y แห่ง (รพช. และ รพ.Node) · เป้า: อย่างน้อย 2 ใน 5 รพ." */}
+                    <small>รพ.ในเครือข่ายที่มีญาติบริจาค</small>
+                    <strong className="pov-summary-value">{numberFmt(kpi2569.networkHospitalsWithDonation)} แห่ง จาก {numberFmt(kpi2569.networkHospitalCount)} แห่ง (รพช. และ รพ.Node)</strong>
+                    <small>เป้า: อย่างน้อย 2 ใน 5 รพ. · {kpi2569.passed ? "✓ ผ่านเป้า" : "✕ ยังไม่ผ่านเป้า"}</small>
+                    <small>{kpi2569.countedHospitals?.length ? `นับแล้ว: ${kpi2569.countedHospitals.map((hospital) => `${hospital.hospitalName} (${({ NODE: "รพ.Node", COMMUNITY: "รพช." })[String(hospital.hospitalType || "").toUpperCase()] || hospital.hospitalType})`).join(", ")}` : "ยังไม่มี รพ. ที่มีญาติบริจาคในช่วงวันที่เลือก"}</small>
                   </>
                 ) : kpi2569?.scope === "hospital" ? (
                   <>
-                    <strong className="pov-summary-value">{kpi2569.hasDonorRegistration ? "มีการลงทะเบียนญาติ" : "ยังไม่มีการลงทะเบียนญาติ"}</strong>
-                    <small>รพ. ของท่าน · คำขอที่มีการลงทะเบียนญาติ {numberFmt(kpi2569.requestsWithRegistration)} ใบ{kpi2569.isCommunityHospital ? "" : " · รพ. ของท่านไม่ใช่ประเภท COMMUNITY จึงไม่อยู่ในตัวหารของตัวชี้วัดนี้"} · ภาพรวมเครือข่ายดูได้เฉพาะ HUB</small>
+                    <strong className="pov-summary-value">{kpi2569.hasDonation ? `รพ. ของท่านมีญาติบริจาคทดแทน ${numberFmt(kpi2569.donatedRelatives)} คน จาก ${numberFmt(kpi2569.requestsWithDonation)} คำขอ` : "ยังไม่มีข้อมูลญาติบริจาคในช่วงวันที่เลือก"}</strong>
+                    <small>{kpi2569.isNetworkHospital ? "" : "รพ. ของท่านไม่ใช่ รพช. หรือ รพ.Node จึงไม่อยู่ในตัวหารของตัวชี้วัดนี้ · "}ภาพรวมเครือข่ายดูได้เฉพาะ HUB</small>
                   </>
                 ) : <small>ไม่มีข้อมูลตัวชี้วัดจาก API</small>}
               </article>
@@ -553,7 +550,7 @@ export default function ProvincialOverviewReport({
                 <div className="pov-table-wrap"><table className="pov-table">
                   <thead><tr><th>วันที่ยื่น</th><th>โรงพยาบาล</th><th>ประเภท</th><th>ผู้ป่วย</th><th>ผลิตภัณฑ์</th><th>หมู่เลือด</th><th className="pov-number">ขอ</th><th className="pov-number">อนุมัติ</th><th className="pov-number">ค้างจ่าย</th><th>สถานะ</th></tr></thead>
                   <tbody>{requests.map((request) => <tr key={request.id}>
-                    <td>{formatDate(request.createdAt, true)}</td><td>{request.hospitalName || "—"}</td><td>{request.requestType === "Patient" ? "ผู้ป่วย" : request.requestType === "Stock" ? "สำรองคลัง" : request.requestType || "—"}</td><td>{maskPatientName(request.patientName)}</td><td>{request.productCode || "—"}</td><td>{request.bloodType || "—"}</td><td className="pov-number">{numberFmt(request.amount)}</td><td className="pov-number">{request.approvedQuantity == null ? "—" : numberFmt(request.approvedQuantity)}</td><td className="pov-number">{request.outstandingQuantity == null ? "—" : numberFmt(request.outstandingQuantity)}</td><td><StatusBadge status={request.status} /></td>
+                    <td>{formatDate(request.createdAt, true)}</td><td>{request.hospitalName || "—"}</td><td>{request.requestType === "Patient" ? "ผู้ป่วย" : request.requestType === "Stock" ? "สำรองคลัง" : request.requestType || "—"}</td><td>{request.patientName || "—"}</td><td>{request.productCode || "—"}</td><td>{request.bloodType || "—"}</td><td className="pov-number">{numberFmt(request.amount)}</td><td className="pov-number">{request.approvedQuantity == null ? "—" : numberFmt(request.approvedQuantity)}</td><td className="pov-number">{request.outstandingQuantity == null ? "—" : numberFmt(request.outstandingQuantity)}</td><td><StatusBadge status={request.status} /></td>
                   </tr>)}</tbody>
                 </table></div>
               ))}

@@ -141,8 +141,8 @@ export default function IssuedUnusedReport({ apiBaseUrl, currentUser, hospitals 
 
   return (
     <section className="iur-root" aria-label="ถุงที่จ่ายแล้วยังไม่มีบันทึกการใช้">
+      {/* หัวข้อแสดงจากการ์ดใน Reports.jsx; คงคำอธิบายขอบเขตไว้เพราะไม่มีในการ์ด */}
       <div className="iur-heading">
-        <h2><Icon name="package" size={22} />ถุงที่จ่ายแล้วยังไม่มีบันทึกการใช้</h2>
         <p>{DESCRIPTION}</p>
       </div>
 

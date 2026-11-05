@@ -184,11 +184,10 @@ export default function WaitTimeReport({ apiBaseUrl, currentUser, hospitals = []
   const resetPage = (setter) => (event) => { setter(event.target.value); setPage(1); };
 
   return <div className="wt-root">
-    <div className="wt-heading">
-      <div><h2><Icon name="stopwatch" size={22} />รายงานระยะเวลาการดำเนินการคำขอเลือด</h2>
-        <p>ติดตามเวลาตั้งแต่ส่งคำขอจนถึงการรับเลือดครบ และเวลาที่คำขอยังรอดำเนินการ</p></div>
-      {report?.evaluatedAt && <span className="wt-evaluated">ประเมินข้อมูล ณ {formatDate(report.evaluatedAt)}</span>}
-    </div>
+    {/* หัวข้อและคำอธิบายแสดงจากการ์ดใน Reports.jsx; คงเวลาประเมินข้อมูลไว้ */}
+    {report?.evaluatedAt && <div className="wt-heading">
+      <span className="wt-evaluated">ประเมินข้อมูล ณ {formatDate(report.evaluatedAt)}</span>
+    </div>}
 
     <div className="wt-filters">
       <label>วันที่เริ่มต้น<input type="date" value={startDate} max={endDate || undefined} onChange={resetPage(setStartDate)} /></label>

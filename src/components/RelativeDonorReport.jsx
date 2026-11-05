@@ -4,7 +4,8 @@ import Icon from "./Icon";
 import { apiFetch } from "../api/apiClient";
 import "./RelativeDonorReport.css";
 
-// รายงานนี้แสดงเฉพาะตัวเลขรวม ไม่มีข้อมูลรายบุคคลของญาติหรือผู้ป่วย และใช้คำว่า "ลงทะเบียนญาติ" เท่านั้น
+// รายงานนี้แสดงเฉพาะตัวเลขรวม ไม่มีชื่อญาติ เบอร์โทร เลขถุงรายคน ชื่อผู้ป่วย หรือการวินิจฉัย (ทั้งหน้าจอและ Excel)
+// "ญาติบริจาคทดแทน" = ญาติที่มีเลขถุงหรือวันที่บริจาค; "ลงทะเบียน ยังไม่มีข้อมูลการบริจาค" = ไม่มีทั้งสองค่า
 const numberFmt = (value) => (Number(value) || 0).toLocaleString("th-TH");
 const decimalFmt = (value) => (value == null ? "—" : Number(value).toLocaleString("th-TH", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
 const percentFmt = (value) => (value == null ? "—" : `${Number(value).toLocaleString("th-TH", { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`);
@@ -15,10 +16,15 @@ const formatLongDate = (value) => {
   return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).toLocaleDateString("th-TH", { day: "numeric", month: "long", year: "numeric" });
 };
 const monthLabel = (year, month) => new Date(year, month - 1, 1).toLocaleDateString("th-TH", { month: "short", year: "numeric" });
-const hospitalTypeLabel = (type) => ({ HUB: "HUB", NODE: "NODE", COMMUNITY: "รพช. (COMMUNITY)" }[String(type || "").toUpperCase()] || type || "—");
-// ตัวชี้วัด รพช.: "X แห่ง จาก รพช. ในระบบ Y แห่ง · เป้า: อย่างน้อย 2 ใน 5 รพช." (Y = communityHospitalCount, API เก่าใช้ communityHospitalsTotal)
-const kpiCountText = (kpi) => `${numberFmt(kpi.communityHospitalsWithDonorRegistration)} แห่ง จาก รพช. ในระบบ ${numberFmt(kpi.communityHospitalCount ?? kpi.communityHospitalsTotal)} แห่ง`;
-const KPI_TARGET_TEXT = "เป้า: อย่างน้อย 2 ใน 5 รพช.";
+const hospitalTypeLabel = (type) => ({ HUB: "รพ.ศูนย์", NODE: "รพ.Node", COMMUNITY: "รพช." }[String(type || "").toUpperCase()] || type || "—");
+const KPI_TARGET_TEXT = "เป้า: อย่างน้อย 2 ใน 5 รพ.";
+// ตัวชี้วัดระดับเครือข่าย (HUB_ADMIN)
+const networkKpiText = (kpi) => `รพ.ในเครือข่ายที่มีญาติบริจาค ${numberFmt(kpi.networkHospitalsWithDonation)} แห่ง จาก ${numberFmt(kpi.networkHospitalCount)} แห่ง (รพช. และ รพ.Node)`;
+const countedHospitalsText = (kpi) => (kpi.countedHospitals || []).map((hospital) => `${hospital.hospitalName} (${hospitalTypeLabel(hospital.hospitalType)})`).join(", ");
+// ตัวชี้วัดของ รพ. เดียว (ผู้ใช้ที่ไม่ใช่ HUB_ADMIN)
+const ownHospitalKpiText = (kpi) => (kpi.hasDonation
+  ? `รพ. ของท่านมีญาติบริจาคทดแทน ${numberFmt(kpi.donatedRelatives)} คน จาก ${numberFmt(kpi.requestsWithDonation)} คำขอ`
+  : "ยังไม่มีข้อมูลญาติบริจาคในช่วงวันที่เลือก");
 const todayInput = () => {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
@@ -39,14 +45,14 @@ function SummaryCard({ icon, label, value, detail }) {
 }
 
 function MonthlyChart({ rows }) {
-  const max = Math.max(1, ...rows.flatMap((row) => [row.requestsWithRegistration, row.registeredRelatives]));
+  const max = Math.max(1, ...rows.flatMap((row) => [row.donatedRelatives, row.registeredOnlyRelatives]));
   return (
-    <div className="rdr-chart" role="img" aria-label="แนวโน้มรายเดือน จำนวนคำขอที่มีการลงทะเบียนญาติ และจำนวนญาติ">
+    <div className="rdr-chart" role="img" aria-label="แนวโน้มรายเดือน จำนวนญาติที่บริจาคแล้ว และญาติที่ลงทะเบียนแต่ยังไม่มีข้อมูลการบริจาค">
       {rows.map((row) => (
         <div className="rdr-chart-col" key={`${row.year}-${row.month}`}>
           <div className="rdr-chart-bars">
-            <i className="rdr-bar-requests" style={{ height: `${(row.requestsWithRegistration / max) * 100}%` }} title={`คำขอที่มีการลงทะเบียน ${numberFmt(row.requestsWithRegistration)}`} />
-            <i className="rdr-bar-relatives" style={{ height: `${(row.registeredRelatives / max) * 100}%` }} title={`ญาติที่ลงทะเบียน ${numberFmt(row.registeredRelatives)}`} />
+            <i className="rdr-bar-requests" style={{ height: `${(row.donatedRelatives / max) * 100}%` }} title={`ญาติที่บริจาคแล้ว ${numberFmt(row.donatedRelatives)} คน`} />
+            <i className="rdr-bar-relatives" style={{ height: `${(row.registeredOnlyRelatives / max) * 100}%` }} title={`ลงทะเบียน ยังไม่มีข้อมูลการบริจาค ${numberFmt(row.registeredOnlyRelatives)} คน`} />
           </div>
           <span>{monthLabel(row.year, row.month)}</span>
         </div>
@@ -87,6 +93,7 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
 
   const summary = report?.summary;
   const kpi = report?.kpi2569;
+  const isNetworkKpi = kpi?.scope === "network";
   const byHospital = report?.byHospital || [];
   const monthly = report?.monthlyTrend || [];
   const statuses = report?.byRelativeStatus || [];
@@ -96,47 +103,52 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
 
   const exportExcel = () => {
     if (!report) return;
+    const kpiRows = !kpi ? [] : isNetworkKpi
+      ? [
+          { "รายการ": "ตัวชี้วัดปี 2569", "ค่า": `${networkKpiText(kpi)} · ${KPI_TARGET_TEXT} · ${kpi.passed ? "ผ่านเป้า" : "ยังไม่ผ่านเป้า"}` },
+          { "รายการ": "รพ. ที่นับในตัวชี้วัด", "ค่า": countedHospitalsText(kpi) || "ยังไม่มี" },
+        ]
+      : [{ "รายการ": "ตัวชี้วัดปี 2569 (รพ. ของท่าน)", "ค่า": ownHospitalKpiText(kpi) }];
     const summarySheet = [
       { "รายการ": "คำขอ Patient ทั้งหมด", "ค่า": summary.patientRequests },
-      { "รายการ": "คำขอที่มีการลงทะเบียนญาติอย่างน้อย 1 คน", "ค่า": summary.requestsWithRegistration },
-      { "รายการ": "ร้อยละคำขอที่มีการลงทะเบียนญาติ", "ค่า": summary.registrationPercent ?? "" },
-      { "รายการ": "จำนวนญาติที่ลงทะเบียนทั้งหมด", "ค่า": summary.registeredRelatives },
-      { "รายการ": "เฉลี่ยญาติต่อคำขอที่มีการลงทะเบียน", "ค่า": summary.averageRelativesPerRegisteredRequest ?? "" },
-      ...(kpi ? [{ "รายการ": "ตัวชี้วัดปี 2569: รพช. ที่มีการลงทะเบียนญาติ", "ค่า": `${kpiCountText(kpi)} · ${KPI_TARGET_TEXT} · ${kpi.passed ? "ผ่านเป้า" : "ยังไม่ผ่านเป้า"}` }] : []),
+      { "รายการ": "คำขอที่ดำเนินการ/สำเร็จ", "ค่า": summary.activeOrCompletedRequests },
+      { "รายการ": "คำขอที่ยกเลิก/ปฏิเสธ/หมดเวลารับ", "ค่า": summary.closedRequests },
+      { "รายการ": "คำขอที่มีญาติบริจาคทดแทน", "ค่า": summary.requestsWithDonation },
+      { "รายการ": "ร้อยละคำขอที่มีญาติบริจาคทดแทน", "ค่า": summary.donationPercent ?? "" },
+      { "รายการ": "ญาติที่บริจาคแล้ว (คน)", "ค่า": summary.donatedRelatives },
+      { "รายการ": "ลงทะเบียน ยังไม่มีข้อมูลการบริจาค (คน)", "ค่า": summary.registeredOnlyRelatives },
+      { "รายการ": "เฉลี่ยญาติที่บริจาคต่อคำขอที่มีญาติบริจาค", "ค่า": summary.averageDonatedRelativesPerRequest ?? "" },
+      ...kpiRows,
       { "รายการ": "ช่วงวันที่สร้างคำขอ", "ค่า": periodText },
       ...(legacyCount > 0 ? [{ "รายการ": "คำขอที่มีค่า donor_relative_name เดิม (ไม่นับรวม)", "ค่า": legacyCount }] : []),
     ];
     const hospitalSheet = byHospital.map((row) => ({
       "โรงพยาบาล": row.hospitalName,
-      "ประเภท รพ.": hospitalTypeLabel(row.hospitalType),
+      "ประเภท": hospitalTypeLabel(row.hospitalType),
       "คำขอ Patient": row.patientRequests,
-      "คำขอที่มีการลงทะเบียน": row.requestsWithRegistration,
-      "ร้อยละ": row.registrationPercent ?? "",
-      "จำนวนญาติ": row.registeredRelatives,
+      "คำขอที่มีญาติบริจาค": row.requestsWithDonation,
+      "ร้อยละ": row.donationPercent ?? "",
+      "ญาติที่บริจาคแล้ว": row.donatedRelatives,
+      "ลงทะเบียนยังไม่มีข้อมูลการบริจาค": row.registeredOnlyRelatives,
     }));
     const monthlySheet = monthly.map((row) => ({
       "เดือน": monthLabel(row.year, row.month),
-      "คำขอ Patient": row.patientRequests,
-      "คำขอที่มีการลงทะเบียน": row.requestsWithRegistration,
-      "จำนวนญาติที่ลงทะเบียน": row.registeredRelatives,
+      "คำขอ Patient (ตามวันที่สร้างคำขอ)": row.patientRequests,
+      "ญาติที่บริจาคแล้ว (ตามวันที่บริจาค)": row.donatedRelatives,
+      "ลงทะเบียนยังไม่มีข้อมูลการบริจาค (ตามวันที่สร้างคำขอ)": row.registeredOnlyRelatives,
     }));
-    const statusSheet = statuses.map((row) => ({ "สถานะของญาติ (ค่าในระบบ)": row.status || "ไม่ระบุ", "จำนวนญาติ": row.relatives }));
+    const statusSheet = statuses.map((row) => ({ "สถานะของญาติ (ค่าในระบบ ไม่ใช้ในการนับ)": row.status || "ไม่ระบุ", "จำนวนญาติ": row.relatives }));
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(summarySheet), "สรุป");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(hospitalSheet.length ? hospitalSheet : [{ "หมายเหตุ": "ไม่มีข้อมูล" }]), "ราย รพ.");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(monthlySheet.length ? monthlySheet : [{ "หมายเหตุ": "ไม่มีข้อมูล" }]), "รายเดือน");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(statusSheet.length ? statusSheet : [{ "หมายเหตุ": "ไม่มีข้อมูล" }]), "สถานะของญาติ");
     XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet(limitations.map((line) => ({ "ข้อจำกัดของข้อมูล": line }))), "ข้อจำกัดของข้อมูล");
-    XLSX.writeFile(workbook, `relative-donor-registration-${todayInput()}.xlsx`);
+    XLSX.writeFile(workbook, `relative-donors-${todayInput()}.xlsx`);
   };
 
   return (
-    <section className="rdr-root" aria-label="การลงทะเบียนญาติบริจาคทดแทน">
-      <div className="rdr-heading">
-        <h2><Icon name="family" size={22} />การลงทะเบียนญาติบริจาคทดแทน</h2>
-        <p>จำนวนคำขอเลือดรายผู้ป่วย (Patient) ที่มีการลงทะเบียนญาติ แยกราย รพ. และรายเดือน · แสดงเฉพาะตัวเลขรวม</p>
-      </div>
-
+    <section className="rdr-root" aria-label="ญาติบริจาคทดแทน">
       <form className="rdr-filters" onSubmit={loadReport}>
         <label><span>วันที่สร้างคำขอ ตั้งแต่</span><input type="date" value={filters.startDate} max={filters.endDate || undefined} onChange={updateFilter("startDate")} /></label>
         <label><span>ถึง</span><input type="date" value={filters.endDate} min={filters.startDate || undefined} onChange={updateFilter("endDate")} /></label>
@@ -161,20 +173,32 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
           <p className="rdr-scope">ช่วงวันที่สร้างคำขอ: {periodText}</p>
 
           <div className="rdr-cards">
-            <SummaryCard icon="clipboard" label="คำขอ Patient ทั้งหมด" value={`${numberFmt(summary.patientRequests)} ใบ`} detail="สถานะไม่ใช่ Rejected หรือ Cancelled" />
-            <SummaryCard icon="family" label="คำขอที่มีการลงทะเบียนญาติ" value={`${numberFmt(summary.requestsWithRegistration)} ใบ`} detail={`${percentFmt(summary.registrationPercent)} ของคำขอ Patient · อย่างน้อย 1 คน`} />
-            <SummaryCard icon="users" label="จำนวนญาติที่ลงทะเบียนทั้งหมด" value={`${numberFmt(summary.registeredRelatives)} คน`} />
-            <SummaryCard icon="chart" label="เฉลี่ยญาติต่อคำขอที่มีการลงทะเบียน" value={`${decimalFmt(summary.averageRelativesPerRegisteredRequest)} คน`} />
+            <SummaryCard icon="clipboard" label="คำขอ Patient ทั้งหมด" value={`${numberFmt(summary.patientRequests)} ใบ`} detail={`ดำเนินการ/สำเร็จ ${numberFmt(summary.activeOrCompletedRequests)} ใบ · ยกเลิก/ปฏิเสธ/หมดเวลารับ ${numberFmt(summary.closedRequests)} ใบ`} />
+            <SummaryCard icon="family" label="คำขอที่มีญาติบริจาค" value={`${numberFmt(summary.requestsWithDonation)} ใบ`} detail={`${percentFmt(summary.donationPercent)} ของคำขอ Patient`} />
+            <SummaryCard icon="users" label="ญาติที่บริจาคแล้ว" value={`${numberFmt(summary.donatedRelatives)} คน`} detail={`ลงทะเบียน ยังไม่มีข้อมูลการบริจาค ${numberFmt(summary.registeredOnlyRelatives)} คน`} />
+            <SummaryCard icon="chart" label="เฉลี่ยญาติที่บริจาคต่อคำขอที่มีญาติบริจาค" value={`${decimalFmt(summary.averageDonatedRelativesPerRequest)} คน`} />
           </div>
 
-          {kpi && (
+          {kpi && isNetworkKpi && (
             <article className="rdr-kpi">
               <div>
                 <span className="rdr-kpi-tag">ตัวชี้วัดปี 2569 · ระดับเครือข่าย</span>
-                <h3>รพช. ที่มีการลงทะเบียนญาติ {kpiCountText(kpi)} · {KPI_TARGET_TEXT}</h3>
-                <small>นับเฉพาะ รพ. ประเภท COMMUNITY ที่มีการลงทะเบียนอย่างน้อย 1 รายการ ทั้งเครือข่าย (ไม่ใช้ตัวกรองโรงพยาบาล)</small>
+                <h3>{networkKpiText(kpi)} · {KPI_TARGET_TEXT}</h3>
+                <p className="rdr-kpi-list">
+                  {kpi.countedHospitals?.length ? <>นับแล้ว: {countedHospitalsText(kpi)}</> : "ยังไม่มี รพ. ที่มีญาติบริจาคในช่วงวันที่เลือก"}
+                </p>
+                <small>นับ รพช. และ รพ.Node (ไม่รวม รพ.ศูนย์) ที่มีญาติบริจาคแล้ว (มีเลขถุงหรือวันที่บริจาค) อย่างน้อย 1 คน ทั้งเครือข่าย ตาม รพ. ที่ส่งคำขอ (ไม่ใช้ตัวกรองโรงพยาบาล)</small>
               </div>
               <span className={`rdr-kpi-status ${kpi.passed ? "rdr-pass" : "rdr-not-pass"}`}><b aria-hidden="true">{kpi.passed ? "✓" : "✕"}</b>{kpi.passed ? "ผ่านเป้า" : "ยังไม่ผ่านเป้า"}</span>
+            </article>
+          )}
+          {kpi && !isNetworkKpi && (
+            <article className="rdr-kpi">
+              <div>
+                <span className="rdr-kpi-tag">ตัวชี้วัดปี 2569 · รพ. ของท่าน</span>
+                <h3>{ownHospitalKpiText(kpi)}</h3>
+                <small>{kpi.isNetworkHospital ? "" : "รพ. ของท่านไม่ใช่ รพช. หรือ รพ.Node จึงไม่อยู่ในตัวหารของตัวชี้วัดนี้ · "}ภาพรวมเครือข่ายดูได้เฉพาะ HUB</small>
+              </div>
             </article>
           )}
 
@@ -183,15 +207,16 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
             {byHospital.length === 0 ? <EmptyState>ไม่มีโรงพยาบาลในขอบเขตนี้</EmptyState> : (
               <div className="rdr-table-scroll">
                 <table className="rdr-table">
-                  <thead><tr><th>ชื่อ รพ.</th><th>ประเภท รพ.</th><th className="rdr-number">คำขอ Patient</th><th className="rdr-number">คำขอที่มีการลงทะเบียน</th><th className="rdr-number">ร้อยละ</th><th className="rdr-number">จำนวนญาติ</th></tr></thead>
+                  <thead><tr><th>ชื่อ รพ.</th><th>ประเภท</th><th className="rdr-number">คำขอ Patient</th><th className="rdr-number">คำขอที่มีญาติบริจาค</th><th className="rdr-number">ร้อยละ</th><th className="rdr-number">ญาติที่บริจาคแล้ว</th><th className="rdr-number">ลงทะเบียนยังไม่มีข้อมูลการบริจาค</th></tr></thead>
                   <tbody>{byHospital.map((row) => (
                     <tr key={row.hospitalId}>
                       <td>{row.hospitalName}</td>
                       <td>{hospitalTypeLabel(row.hospitalType)}</td>
                       <td className="rdr-number">{numberFmt(row.patientRequests)}</td>
-                      <td className="rdr-number">{numberFmt(row.requestsWithRegistration)}</td>
-                      <td className="rdr-number">{row.patientRequests ? percentFmt(row.registrationPercent) : "— (ไม่มีคำขอ)"}</td>
-                      <td className="rdr-number">{numberFmt(row.registeredRelatives)}</td>
+                      <td className="rdr-number">{numberFmt(row.requestsWithDonation)}</td>
+                      <td className="rdr-number">{row.patientRequests ? percentFmt(row.donationPercent) : "— (ไม่มีคำขอ)"}</td>
+                      <td className="rdr-number">{numberFmt(row.donatedRelatives)}</td>
+                      <td className="rdr-number">{numberFmt(row.registeredOnlyRelatives)}</td>
                     </tr>
                   ))}</tbody>
                 </table>
@@ -201,19 +226,20 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
 
           <section className="rdr-panel" aria-labelledby="rdr-monthly-title">
             <h3 id="rdr-monthly-title"><Icon name="calendar" size={18} />แนวโน้มรายเดือน</h3>
+            <p className="rdr-help">ญาติที่บริจาคแล้วนับตามวันที่บริจาค (ถ้าไม่มีใช้วันที่สร้างคำขอ) · คำขอและกลุ่มที่ยังไม่มีข้อมูลการบริจาคนับตามวันที่สร้างคำขอ</p>
             {monthly.length === 0 ? <EmptyState>ไม่มีคำขอ Patient ในช่วงวันที่ที่เลือก</EmptyState> : (
               <>
-                <div className="rdr-legend"><span><i className="rdr-bar-requests" />คำขอที่มีการลงทะเบียน</span><span><i className="rdr-bar-relatives" />จำนวนญาติ</span></div>
+                <div className="rdr-legend"><span><i className="rdr-bar-requests" />ญาติที่บริจาคแล้ว</span><span><i className="rdr-bar-relatives" />ลงทะเบียน ยังไม่มีข้อมูลการบริจาค</span></div>
                 <MonthlyChart rows={monthly} />
                 <div className="rdr-table-scroll">
                   <table className="rdr-table">
-                    <thead><tr><th>เดือน</th><th className="rdr-number">คำขอ Patient</th><th className="rdr-number">คำขอที่มีการลงทะเบียน</th><th className="rdr-number">จำนวนญาติ</th></tr></thead>
+                    <thead><tr><th>เดือน</th><th className="rdr-number">คำขอ Patient</th><th className="rdr-number">ญาติที่บริจาคแล้ว</th><th className="rdr-number">ลงทะเบียนยังไม่มีข้อมูลการบริจาค</th></tr></thead>
                     <tbody>{monthly.map((row) => (
                       <tr key={`${row.year}-${row.month}`}>
                         <td>{monthLabel(row.year, row.month)}</td>
                         <td className="rdr-number">{numberFmt(row.patientRequests)}</td>
-                        <td className="rdr-number">{numberFmt(row.requestsWithRegistration)}</td>
-                        <td className="rdr-number">{numberFmt(row.registeredRelatives)}</td>
+                        <td className="rdr-number">{numberFmt(row.donatedRelatives)}</td>
+                        <td className="rdr-number">{numberFmt(row.registeredOnlyRelatives)}</td>
                       </tr>
                     ))}</tbody>
                   </table>
@@ -223,9 +249,9 @@ export default function RelativeDonorReport({ apiBaseUrl, currentUser, hospitals
           </section>
 
           <section className="rdr-panel" aria-labelledby="rdr-status-title">
-            <h3 id="rdr-status-title"><Icon name="note" size={18} />สรุปตามสถานะของญาติ</h3>
-            <p className="rdr-help">แสดงค่าในคอลัมน์ status ตามที่บันทึกในระบบ โดยไม่แปลความ</p>
-            {statuses.length === 0 ? <EmptyState>ยังไม่มีการลงทะเบียนญาติในช่วงวันที่ที่เลือก</EmptyState> : (
+            <h3 id="rdr-status-title"><Icon name="note" size={18} />สถานะของญาติตามที่บันทึกในระบบ</h3>
+            <p className="rdr-help">แสดงค่าในคอลัมน์ status ตามที่บันทึก โดยไม่แปลความ และไม่ได้ใช้ในการนับ “บริจาคแล้ว”</p>
+            {statuses.length === 0 ? <EmptyState>ยังไม่มีญาติลงทะเบียนในช่วงวันที่ที่เลือก</EmptyState> : (
               <div className="rdr-status-list">{statuses.map((row) => (
                 <div key={row.status || "none"} className="rdr-status-item"><code>{row.status || "ไม่ระบุ"}</code><strong>{numberFmt(row.relatives)} คน</strong></div>
               ))}</div>

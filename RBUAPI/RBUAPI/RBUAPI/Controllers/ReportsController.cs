@@ -97,8 +97,8 @@ namespace CrBloodBank.Api.Controllers
                     id = request.Id,
                     hospitalId = request.RequestingHospitalId,
                     requestType = request.RequestType,
+                    // ชื่อผู้ป่วยถูก mask ก่อนส่ง (ดู MaskPatientName); ไม่ดึงการวินิจฉัย
                     patientName = request.PatientName,
-                    diagnosis = request.Diagnosis,
                     bloodType = request.BloodType,
                     productCode = request.productCode,
                     amount = request.Amount,
@@ -212,8 +212,8 @@ namespace CrBloodBank.Api.Controllers
                 request.hospitalId,
                 hospitalName = hospitalNames.GetValueOrDefault(request.hospitalId, $"รพ. #{request.hospitalId}"),
                 request.requestType,
-                request.patientName,
-                request.diagnosis,
+                // ห้ามส่งชื่อเต็มไปที่เบราว์เซอร์: ชื่อแรก + อักษรแรกของนามสกุล
+                patientName = MaskPatientName(request.patientName),
                 request.bloodType,
                 request.productCode,
                 request.amount,
@@ -1889,54 +1889,111 @@ namespace CrBloodBank.Api.Controllers
                 scopedHospitalId = null;
             }
 
-            var cohort = RelativeDonorRequestCohort(startDate, endDate);
+            const int RelativeDonorCohortLimit = 50_000;
+            // คำขอที่ปิดไปแล้ว (นับรวมใน cohort แต่แยกยอดในการ์ดสรุป)
+            var closedStatuses = new[] { "Rejected", "Cancelled", "Expired" };
+
+            // Cohort: คำขอ Patient ทุกสถานะ (รวม Rejected/Cancelled/Expired เพราะญาติอาจบริจาคไปแล้วก่อนคำขอถูกยกเลิก)
+            // กรองวันที่สร้างคำขอและขอบเขต รพ. ใน SQL — นิยามเดียวกับ BuildCommunityDonorKpiAsync / BuildOwnHospitalDonorKpiAsync
+            var cohort = _context.BloodRequests.AsNoTracking().Where(request => request.RequestType == "Patient");
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                cohort = cohort.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                cohort = cohort.Where(request => request.CreatedAt < endExclusive);
+            }
             if (scopedHospitalId.HasValue)
                 cohort = cohort.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
 
-            const int RelativeDonorCohortLimit = 50_000;
-
-            // ขั้นที่ 1 (SQL): ข้อมูลแบน 1 แถวต่อคำขอ นับญาติด้วย correlated count
-            // (เดิม LEFT JOIN กับ grouped subquery แล้ว GroupBy + Count มีเงื่อนไข EF Core แปลงเป็น SQL ไม่ได้)
-            // ไม่ดึงชื่อ เบอร์โทร ความสัมพันธ์ของญาติ ชื่อผู้ป่วย หรือการวินิจฉัย
+            // ขั้นที่ 1 (SQL): ข้อมูลแบน 1 แถวต่อคำขอ (ไม่ดึงชื่อผู้ป่วยหรือการวินิจฉัย)
             var requestRows = await cohort
                 .Select(request => new
                 {
                     requestId = request.Id,
                     hospitalId = request.RequestingHospitalId,
                     createdAt = request.CreatedAt,
-                    relativeCount = _context.BloodRequestDonors.Count(donor => donor.BloodRequestId == request.Id)
+                    closed = request.Status != null && closedStatuses.Contains(request.Status)
                 })
                 .Take(RelativeDonorCohortLimit + 1)
                 .ToListAsync(cancellationToken);
             if (requestRows.Count > RelativeDonorCohortLimit)
                 return BadRequest(new { success = false, message = "กรุณาจำกัดช่วงวันที่" });
 
-            // ขั้นที่ 2 (C#): รวมยอดในหน่วยความจำ
-            var hospitalRows = requestRows
+            // ขั้นที่ 2 (SQL): ข้อมูลแบน 1 แถวต่อญาติ ใน cohort เดียวกัน
+            // "บริจาคแล้ว" = มี donation_bag_number (ไม่ว่าง) หรือมี donation_date — คำนวณเป็น true/false ใน SQL
+            // ไม่ดึงชื่อญาติ เบอร์โทร ความสัมพันธ์ หรือเลขถุงออกมา
+            var donorRows = await (from donor in _context.BloodRequestDonors.AsNoTracking()
+                                   join request in cohort on donor.BloodRequestId equals request.Id
+                                   select new
+                                   {
+                                       requestId = donor.BloodRequestId,
+                                       donated = (donor.DonationBagNumber != null && donor.DonationBagNumber.Trim() != "") || donor.DonationDate != null,
+                                       donationDate = donor.DonationDate
+                                   })
+                .Take(RelativeDonorCohortLimit + 1)
+                .ToListAsync(cancellationToken);
+            if (donorRows.Count > RelativeDonorCohortLimit)
+                return BadRequest(new { success = false, message = "กรุณาจำกัดช่วงวันที่" });
+
+            // ขั้นที่ 3 (C#): รวมยอดในหน่วยความจำ
+            var donorCountsByRequest = donorRows
+                .GroupBy(row => row.requestId)
+                .ToDictionary(group => group.Key, group => (donated: group.Count(row => row.donated), registeredOnly: group.Count(row => !row.donated)));
+            var perRequest = requestRows
+                .Select(row =>
+                {
+                    donorCountsByRequest.TryGetValue(row.requestId, out var counts);
+                    return new { row.requestId, row.hospitalId, row.createdAt, row.closed, counts.donated, counts.registeredOnly };
+                })
+                .ToList();
+            var hospitalRows = perRequest
                 .GroupBy(row => row.hospitalId)
                 .Select(group => new
                 {
                     hospitalId = group.Key,
                     patientRequests = group.Count(),
-                    requestsWithRegistration = group.Count(row => row.relativeCount > 0),
-                    registeredRelatives = group.Sum(row => row.relativeCount)
+                    requestsWithDonation = group.Count(row => row.donated > 0),
+                    donatedRelatives = group.Sum(row => row.donated),
+                    registeredOnlyRelatives = group.Sum(row => row.registeredOnly)
                 })
-                .ToList();
-            var monthlyRows = requestRows
-                .Where(row => row.createdAt.HasValue)
-                .GroupBy(row => new { row.createdAt!.Value.Year, row.createdAt.Value.Month })
-                .Select(group => new
-                {
-                    year = group.Key.Year,
-                    month = group.Key.Month,
-                    patientRequests = group.Count(),
-                    requestsWithRegistration = group.Count(row => row.relativeCount > 0),
-                    registeredRelatives = group.Sum(row => row.relativeCount)
-                })
-                .OrderBy(row => row.year).ThenBy(row => row.month)
                 .ToList();
 
-            // ขั้นที่ 3 (SQL): สรุปตามสถานะของญาติ = INNER JOIN กับ cohort เดียวกัน + GroupBy(status) + Count ธรรมดา
+            // แนวโน้มรายเดือน: คำขอ Patient และกลุ่ม "ลงทะเบียน ยังไม่มีข้อมูลการบริจาค" ตามวันที่สร้างคำขอ;
+            // ญาติที่บริจาคแล้วตาม donation_date ถ้ามี ถ้าไม่มีใช้วันที่สร้างคำขอ
+            var createdAtByRequest = requestRows.ToDictionary(row => row.requestId, row => row.createdAt);
+            var requestMonths = requestRows
+                .Where(row => row.createdAt.HasValue)
+                .GroupBy(row => (row.createdAt!.Value.Year, row.createdAt.Value.Month))
+                .ToDictionary(group => group.Key, group => group.Count());
+            var donatedMonths = donorRows
+                .Where(row => row.donated)
+                .Select(row => row.donationDate ?? createdAtByRequest.GetValueOrDefault(row.requestId))
+                .Where(date => date.HasValue)
+                .GroupBy(date => (date!.Value.Year, date.Value.Month))
+                .ToDictionary(group => group.Key, group => group.Count());
+            var registeredOnlyMonths = donorRows
+                .Where(row => !row.donated)
+                .Select(row => createdAtByRequest.GetValueOrDefault(row.requestId))
+                .Where(date => date.HasValue)
+                .GroupBy(date => (date!.Value.Year, date.Value.Month))
+                .ToDictionary(group => group.Key, group => group.Count());
+            var monthlyRows = requestMonths.Keys.Union(donatedMonths.Keys).Union(registeredOnlyMonths.Keys)
+                .OrderBy(key => key.Year).ThenBy(key => key.Month)
+                .Select(key => new
+                {
+                    year = key.Year,
+                    month = key.Month,
+                    patientRequests = requestMonths.GetValueOrDefault(key),
+                    donatedRelatives = donatedMonths.GetValueOrDefault(key),
+                    registeredOnlyRelatives = registeredOnlyMonths.GetValueOrDefault(key)
+                })
+                .ToList();
+
+            // ค่า status ในระบบของญาติ (แสดงตามจริง ไม่ใช้ในการนับ "บริจาคแล้ว")
             var statusRows = await (from donor in _context.BloodRequestDonors.AsNoTracking()
                                     join request in cohort on donor.BloodRequestId equals request.Id
                                     group donor by donor.Status into statusGroup
@@ -1958,55 +2015,66 @@ namespace CrBloodBank.Api.Controllers
                 {
                     rowsByHospital.TryGetValue(hospital.id, out var row);
                     var patientRequests = row?.patientRequests ?? 0;
-                    var requestsWithRegistration = row?.requestsWithRegistration ?? 0;
+                    var requestsWithDonation = row?.requestsWithDonation ?? 0;
                     return new
                     {
                         hospitalId = hospital.id,
                         hospitalName = hospital.name,
                         hospitalType = hospital.type,
                         patientRequests,
-                        requestsWithRegistration,
-                        registrationPercent = Percent(requestsWithRegistration, patientRequests),
-                        registeredRelatives = row?.registeredRelatives ?? 0
+                        requestsWithDonation,
+                        donationPercent = Percent(requestsWithDonation, patientRequests),
+                        donatedRelatives = row?.donatedRelatives ?? 0,
+                        registeredOnlyRelatives = row?.registeredOnlyRelatives ?? 0
                     };
                 })
-                .OrderByDescending(row => row.registrationPercent.HasValue)
-                .ThenByDescending(row => row.registrationPercent ?? 0)
+                .OrderByDescending(row => row.donationPercent.HasValue)
+                .ThenByDescending(row => row.donationPercent ?? 0)
                 .ThenByDescending(row => row.patientRequests)
                 .ThenBy(row => row.hospitalName)
                 .ToList();
 
-            var totalPatientRequests = hospitalRows.Sum(row => row.patientRequests);
-            var totalWithRegistration = hospitalRows.Sum(row => row.requestsWithRegistration);
-            var totalRelatives = hospitalRows.Sum(row => row.registeredRelatives);
+            var totalPatientRequests = perRequest.Count;
+            var totalClosedRequests = perRequest.Count(row => row.closed);
+            var totalWithDonation = perRequest.Count(row => row.donated > 0);
+            var totalDonatedRelatives = perRequest.Sum(row => row.donated);
+            var totalRegisteredOnlyRelatives = perRequest.Sum(row => row.registeredOnly);
 
             return Ok(new
             {
                 success = true,
                 scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
-                filters = new { startDate = startDate?.Date, endDate = endDate?.Date, hospitalId = scopedHospitalId, dateField = "bloodrequests.created_at", endDateInclusive = true, requestType = "Patient", excludedStatuses = new[] { "Rejected", "Cancelled" } },
+                filters = new { startDate = startDate?.Date, endDate = endDate?.Date, hospitalId = scopedHospitalId, dateField = "bloodrequests.created_at", endDateInclusive = true, requestType = "Patient", includesAllStatuses = true, closedStatuses },
                 evaluatedAt = DateTime.Now,
                 summary = new
                 {
                     patientRequests = totalPatientRequests,
-                    requestsWithRegistration = totalWithRegistration,
-                    registrationPercent = Percent(totalWithRegistration, totalPatientRequests),
-                    registeredRelatives = totalRelatives,
-                    averageRelativesPerRegisteredRequest = totalWithRegistration > 0 ? Math.Round(totalRelatives / (double)totalWithRegistration, 2) : (double?)null
+                    activeOrCompletedRequests = totalPatientRequests - totalClosedRequests,
+                    closedRequests = totalClosedRequests,
+                    requestsWithDonation = totalWithDonation,
+                    donationPercent = Percent(totalWithDonation, totalPatientRequests),
+                    donatedRelatives = totalDonatedRelatives,
+                    registeredOnlyRelatives = totalRegisteredOnlyRelatives,
+                    averageDonatedRelativesPerRequest = totalWithDonation > 0 ? Math.Round(totalDonatedRelatives / (double)totalWithDonation, 2) : (double?)null
                 },
-                // ตัวชี้วัดระดับเครือข่ายส่งเฉพาะ HUB_ADMIN และไม่ใช้ตัวกรอง รพ. (ใช้เฉพาะช่วงวันที่)
-                kpi2569 = isHubAdmin ? await BuildCommunityDonorKpiAsync(startDate, endDate, cancellationToken) : null,
+                // HUB_ADMIN: ตัวชี้วัดระดับเครือข่าย (ไม่ใช้ตัวกรอง รพ.); ผู้ใช้อื่น: เฉพาะ รพ. ของตัวเอง
+                kpi2569 = isHubAdmin
+                    ? await BuildCommunityDonorKpiAsync(startDate, endDate, cancellationToken)
+                    : await BuildOwnHospitalDonorKpiAsync(scopedHospitalId!.Value, startDate, endDate, cancellationToken),
                 byHospital,
                 monthlyTrend = monthlyRows,
                 byRelativeStatus = statusRows,
                 legacyRelativeNameRequests,
                 limitations = new[]
                 {
-                    "นับการลงทะเบียนญาติ ไม่ใช่การบริจาคจริง เพราะระบบยังไม่มีขั้นตอนยืนยันการบริจาค (สถานะส่วนใหญ่เป็น Waiting)",
+                    "นับญาติทุกคำขอ รวมคำขอที่ถูกยกเลิกภายหลัง เพราะญาติบริจาคไปแล้ว",
+                    "บริจาคแล้ว อ้างอิงจากเลขถุงหรือวันที่บริจาคที่บันทึกในระบบ ระบบยังไม่ได้ตรวจสอบกับข้อมูลศูนย์รับบริจาค",
                     "ยังวัดผู้บริจาครายเดิม (เป้า 30%) ไม่ได้ เพราะไม่มีตัวระบุผู้บริจาค",
+                    "กรองช่วงวันที่ด้วยวันที่สร้างคำขอ (bloodrequests.created_at); แนวโน้มรายเดือนของญาติที่บริจาคแล้วนับตามวันที่บริจาค ถ้าไม่มีใช้วันที่สร้างคำขอ ส่วนคำขอและกลุ่มที่ยังไม่มีข้อมูลการบริจาคนับตามวันที่สร้างคำขอ",
+                    "คำขอ Patient นับทุกสถานะ; \"ยกเลิก/ปฏิเสธ/หมดเวลารับ\" = สถานะ Rejected, Cancelled หรือ Expired; 1 แถวใน blood_request_donors = ญาติ 1 คน",
+                    "ค่า status ของญาติแสดงตามที่บันทึกในระบบ ไม่ได้ใช้ในการนับ \"บริจาคแล้ว\"",
                     "คอลัมน์ donor_relative_name เดิมใน bloodrequests ไม่ได้นับรวม",
-                    "นับเฉพาะคำขอ Patient ที่สถานะไม่ใช่ Rejected หรือ Cancelled กรองวันที่ด้วยวันสร้างคำขอ (bloodrequests.created_at); 1 แถวใน blood_request_donors = ญาติ 1 คน",
-                    "ตัวชี้วัดปี 2569 นับ รพ. type COMMUNITY ที่มีการลงทะเบียนญาติอย่างน้อย 1 รายการ ทั้งเครือข่าย ตามช่วงวันที่ที่เลือก (ไม่ใช้ตัวกรองโรงพยาบาล)"
+                    "ตัวชี้วัดปี 2569 นับ รพ. ประเภท COMMUNITY และ NODE (ไม่รวม HUB) ที่มีญาติบริจาคแล้วอย่างน้อย 1 คน ตาม รพ. ที่ส่งคำขอ ทั้งเครือข่าย ตามช่วงวันที่ที่เลือก (ไม่ใช้ตัวกรองโรงพยาบาล)"
                 }
             });
         }
@@ -2014,13 +2082,42 @@ namespace CrBloodBank.Api.Controllers
         private const int RationalUseMinimumSample = 5;
         private const int CommunityDonorTarget = 2;
 
-        // Cohort มาตรฐานของการลงทะเบียนญาติ (ใช้ร่วมกันทุกรายงานเพื่อให้ตัวเลขตรงกัน):
-        // คำขอ Patient ที่สถานะไม่ใช่ Rejected/Cancelled กรองวันที่ด้วย bloodrequests.created_at ใน SQL
-        private IQueryable<BloodRequest> RelativeDonorRequestCohort(DateTime? startDate, DateTime? endDate)
+        // คำนำหน้าที่อาจเขียนแยกจากชื่อด้วยช่องว่าง (จะรวมกับคำถัดไปเป็นชื่อแรก)
+        private static readonly HashSet<string> PatientNameTitles = new(StringComparer.OrdinalIgnoreCase)
         {
-            var cohort = _context.BloodRequests.AsNoTracking()
-                .Where(request => request.RequestType == "Patient"
-                    && (request.Status == null || (request.Status != "Rejected" && request.Status != "Cancelled")));
+            "นาย", "นาง", "นางสาว", "น.ส.", "ด.ช.", "ด.ญ.", "เด็กชาย", "เด็กหญิง", "Mr.", "Mrs.", "Ms.", "Miss", "Mr", "Mrs", "Ms"
+        };
+
+        // Mask ชื่อผู้ป่วยก่อนส่งออกจาก API: ชื่อแรกเต็ม + อักษรแรกของนามสกุล + จุด เช่น "นายทดสอบ ใจดี" → "นายทดสอบ จ."
+        // - คำนำหน้าที่เขียนแยก ("นาย ทดสอบ ใจดี") รวมกับคำถัดไป → "นาย ทดสอบ จ."
+        // - นามสกุลขึ้นต้นด้วยสระหน้า (เ แ โ ใ ไ) ใช้พยัญชนะตัวแรก
+        // - มีคำเดียว แสดงคำนั้น; หลายคำใช้คำสุดท้ายเป็นนามสกุล; ว่าง/null → null
+        private static string? MaskPatientName(string? fullName)
+        {
+            if (string.IsNullOrWhiteSpace(fullName))
+                return null;
+
+            var parts = fullName.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            var firstNameLength = parts.Length > 1 && PatientNameTitles.Contains(parts[0]) ? 2 : 1;
+            if (parts.Length <= firstNameLength)
+                return string.Join(" ", parts);
+
+            var firstName = string.Join(" ", parts.Take(firstNameLength));
+            var surname = parts[^1];
+            var initialIndex = 0;
+            while (initialIndex < surname.Length - 1 && "เแโใไ".Contains(surname[initialIndex]))
+                initialIndex++;
+            return $"{firstName} {surname[initialIndex]}.";
+        }
+
+        // ตัวชี้วัดปี 2569 ระดับเครือข่าย: จำนวน รพ. ประเภท COMMUNITY และ NODE (ไม่รวม HUB) ที่มีญาติ "บริจาคแล้ว" อย่างน้อย 1 คน
+        // cohort = คำขอ Patient ทุกสถานะ ตามวันที่สร้างคำขอ (นิยามเดียวกับ GetRelativeDonorReport) นับตาม รพ. ที่ส่งคำขอ
+        private async Task<object> BuildCommunityDonorKpiAsync(DateTime? startDate, DateTime? endDate, CancellationToken cancellationToken)
+        {
+            var networkTypes = new[] { "COMMUNITY", "NODE" };
+            var networkHospitals = _context.Hospitals.AsNoTracking().Where(hospital => hospital.type != null && networkTypes.Contains(hospital.type));
+
+            var cohort = _context.BloodRequests.AsNoTracking().Where(request => request.RequestType == "Patient");
             if (startDate.HasValue)
             {
                 var start = startDate.Value.Date;
@@ -2031,54 +2128,71 @@ namespace CrBloodBank.Api.Controllers
                 var endExclusive = endDate.Value.Date.AddDays(1);
                 cohort = cohort.Where(request => request.CreatedAt < endExclusive);
             }
-            return cohort;
-        }
 
-        // ตัวชี้วัดปี 2569 ระดับเครือข่าย: จำนวน รพ. type COMMUNITY ที่มีแถวใน blood_request_donors อย่างน้อย 1 แถว
-        private async Task<object> BuildCommunityDonorKpiAsync(DateTime? startDate, DateTime? endDate, CancellationToken cancellationToken)
-        {
-            var communityHospitals = _context.Hospitals.AsNoTracking().Where(hospital => hospital.type == "COMMUNITY");
-            var withRegistration = await (from donor in _context.BloodRequestDonors.AsNoTracking()
-                                          join request in RelativeDonorRequestCohort(startDate, endDate) on donor.BloodRequestId equals request.Id
-                                          join hospital in communityHospitals on request.RequestingHospitalId equals hospital.id
-                                          select request.RequestingHospitalId)
-                .Distinct()
-                .CountAsync(cancellationToken);
-            var total = await communityHospitals.CountAsync(cancellationToken);
+            var countedHospitals = (await (from donor in _context.BloodRequestDonors.AsNoTracking()
+                                           join request in cohort on donor.BloodRequestId equals request.Id
+                                           join hospital in networkHospitals on request.RequestingHospitalId equals hospital.id
+                                           where (donor.DonationBagNumber != null && donor.DonationBagNumber.Trim() != "") || donor.DonationDate != null
+                                           select new { hospital.id, hospital.name, hospital.type })
+                    .Distinct()
+                    .ToListAsync(cancellationToken))
+                .OrderBy(hospital => hospital.name)
+                .Select(hospital => new { hospitalId = hospital.id, hospitalName = hospital.name, hospitalType = hospital.type })
+                .ToList();
+            var total = await networkHospitals.CountAsync(cancellationToken);
             return new
             {
                 scope = "network",
-                communityHospitalsWithDonorRegistration = withRegistration,
-                communityHospitalsTotal = total,
-                // จำนวน รพ. type COMMUNITY ที่มีจริงในระบบ (ค่าเดียวกับ communityHospitalsTotal; แยก field ให้ชัดว่าไม่ใช่ตัวหารของเป้า)
-                communityHospitalCount = total,
+                networkHospitalsWithDonation = countedHospitals.Count,
+                networkHospitalCount = total,
+                countedHospitals,
                 target = CommunityDonorTarget,
-                // ข้อความเป้าตามสไลด์ตัวชี้วัด; เกณฑ์ผ่านคือจำนวน รพช. ที่มีการลงทะเบียน ≥ CommunityDonorTarget (2)
-                targetText = "เป้าปี 2569: อย่างน้อย 2 ใน 5 รพช.",
-                passed = withRegistration >= CommunityDonorTarget,
-                definition = "นับ รพ. type COMMUNITY ที่มีการลงทะเบียนญาติอย่างน้อย 1 รายการ ในคำขอ Patient ที่สถานะไม่ใช่ Rejected/Cancelled ตามช่วงวันที่สร้างคำขอ"
+                targetText = "เป้าปี 2569: อย่างน้อย 2 ใน 5 รพ.",
+                passed = countedHospitals.Count >= CommunityDonorTarget,
+                definition = "นับ รพ. ประเภท COMMUNITY และ NODE (ไม่รวม HUB) ที่มีญาติบริจาคแล้ว (มีเลขถุงหรือวันที่บริจาค) อย่างน้อย 1 คน ในคำขอ Patient ทุกสถานะ ตามช่วงวันที่สร้างคำขอ นับตาม รพ. ที่ส่งคำขอ"
             };
         }
 
-        // มุมมองของ รพ. เดียว (ผู้ใช้ที่ไม่ใช่ HUB_ADMIN): ไม่ส่งตัวเลขของ รพ. อื่น
+        // มุมมองของ รพ. เดียว (ผู้ใช้ที่ไม่ใช่ HUB_ADMIN): ไม่ส่งตัวเลขของ รพ. อื่น — นิยามเดียวกับ BuildCommunityDonorKpiAsync
         private async Task<object> BuildOwnHospitalDonorKpiAsync(int hospitalId, DateTime? startDate, DateTime? endDate, CancellationToken cancellationToken)
         {
             var hospitalType = await _context.Hospitals.AsNoTracking()
                 .Where(hospital => hospital.id == hospitalId)
                 .Select(hospital => hospital.type)
                 .FirstOrDefaultAsync(cancellationToken);
-            var requestsWithRegistration = await (from request in RelativeDonorRequestCohort(startDate, endDate)
-                                                  where request.RequestingHospitalId == hospitalId
-                                                     && _context.BloodRequestDonors.Any(donor => donor.BloodRequestId == request.Id)
-                                                  select request.Id)
-                .CountAsync(cancellationToken);
+
+            var cohort = _context.BloodRequests.AsNoTracking()
+                .Where(request => request.RequestType == "Patient" && request.RequestingHospitalId == hospitalId);
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                cohort = cohort.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                cohort = cohort.Where(request => request.CreatedAt < endExclusive);
+            }
+
+            // 1 แถวต่อญาติที่บริจาคแล้ว (select เฉพาะ id คำขอ ไม่ดึงข้อมูลรายบุคคล)
+            var donatedRequestIds = await (from donor in _context.BloodRequestDonors.AsNoTracking()
+                                           join request in cohort on donor.BloodRequestId equals request.Id
+                                           where (donor.DonationBagNumber != null && donor.DonationBagNumber.Trim() != "") || donor.DonationDate != null
+                                           select donor.BloodRequestId)
+                .ToListAsync(cancellationToken);
+            var donatedRelatives = donatedRequestIds.Count;
+            var requestsWithDonation = donatedRequestIds.Distinct().Count();
+            var isNetworkHospital = string.Equals(hospitalType, "COMMUNITY", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(hospitalType, "NODE", StringComparison.OrdinalIgnoreCase);
             return new
             {
                 scope = "hospital",
                 hospitalId,
-                isCommunityHospital = string.Equals(hospitalType, "COMMUNITY", StringComparison.OrdinalIgnoreCase),
-                hasDonorRegistration = requestsWithRegistration > 0,
-                requestsWithRegistration
+                hospitalType,
+                isNetworkHospital,
+                hasDonation = donatedRelatives > 0,
+                donatedRelatives,
+                requestsWithDonation
             };
         }
 

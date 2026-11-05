@@ -163,13 +163,7 @@ export default function RationalUseReport({ apiBaseUrl, currentUser, hospitals =
 
   return (
     <section className="rur-root" aria-label="ข้อมูลประกอบการใช้เลือดอย่างสมเหตุผล">
-      <div className="rur-heading">
-        <div>
-          <h2><Icon name="syringe" size={22} />ข้อมูลประกอบการใช้เลือดอย่างสมเหตุผล</h2>
-          <p>สัดส่วนคำขอสำรองคลังกับรายผู้ป่วย และการกระจายระดับ Hb ก่อนขอเลือด PRC · นับเฉพาะคำขอที่สถานะไม่ใช่ Rejected หรือ Cancelled</p>
-        </div>
-      </div>
-
+      {/* หัวข้อและคำอธิบายแสดงจากการ์ดใน Reports.jsx; เงื่อนไขสถานะคำขออยู่ในกล่องข้อจำกัดของข้อมูล */}
       <form className="rur-filters" onSubmit={loadReport}>
         <label><span>วันที่สร้างคำขอ ตั้งแต่</span><input type="date" value={filters.startDate} max={filters.endDate || undefined} onChange={updateFilter("startDate")} /></label>
         <label><span>ถึง</span><input type="date" value={filters.endDate} min={filters.startDate || undefined} onChange={updateFilter("endDate")} /></label>

@@ -13,8 +13,6 @@
 .wt-root *::after { box-sizing: border-box; }
 
 .wt-heading { display:flex; align-items:flex-start; justify-content:space-between; gap:14px; margin:0 0 17px; }
-.wt-heading h2 { display:flex; align-items:center; gap:9px; margin:0; color:#1e3352; font-size:19px; }
-.wt-heading p { margin:6px 0 0; color:var(--wt-muted); font-size:12px; }
 .wt-evaluated { color:#52647c; font-size:11px; white-space:nowrap; }
 
 .wt-filters { display:flex; align-items:end; flex-wrap:wrap; gap:11px; margin:0 0 15px; padding:13px; border:1px solid var(--wt-line); border-radius:11px; background:#f8fafc; }
@@ -71,7 +69,7 @@
 
 @media (max-width: 1050px) { .wt-summary-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
 @media (max-width: 768px) { .wt-heading { flex-direction:column; }.wt-grid-2 { grid-template-columns:minmax(0,1fr); }.wt-summary-grid { grid-template-columns:repeat(2,minmax(0,1fr)); }.wt-filters { align-items:stretch; }.wt-filters label { flex-basis:calc(50% - 8px); }.wt-filters button { align-self:end; }.wt-bar-row { grid-template-columns:minmax(70px,110px) minmax(35px,1fr) minmax(85px,110px); } }
-@media (max-width: 480px) { .wt-summary-grid { grid-template-columns:minmax(0,1fr); }.wt-filters label { flex-basis:100%; }.wt-filters button { width:100%; }.wt-heading h2 { align-items:flex-start; font-size:17px; }.wt-summary { padding:12px; }.wt-table-head { align-items:stretch; flex-direction:column; }.wt-sort-button { align-self:flex-start; } }
+@media (max-width: 480px) { .wt-summary-grid { grid-template-columns:minmax(0,1fr); }.wt-filters label { flex-basis:100%; }.wt-filters button { width:100%; }.wt-summary { padding:12px; }.wt-table-head { align-items:stretch; flex-direction:column; }.wt-sort-button { align-self:flex-start; } }
 
 /* wait-time v2: มัธยฐาน/P90/n, ตารางแยกกลุ่ม, คำขอที่ค้าง, ข้อจำกัดของข้อมูล */
 .wt-root .wt-stat { display: grid; gap: 2px; min-width: 0; }

@@ -1,6 +1,5 @@
 /* รายงานถุงที่จ่ายแล้วยังไม่มีบันทึกการใช้ — scope ทั้งหมดด้วย .iur-root */
 .iur-root { --iur-ink: #1e293b; --iur-muted: #64748b; --iur-line: #e2e8f0; display: grid; gap: 16px; min-width: 0; color: var(--iur-ink); }
-.iur-root .iur-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; }
 .iur-root .iur-heading p { margin: 6px 0 0; padding: 10px 12px; border-left: 3px solid #5b7190; border-radius: 6px; background: #f4f7fa; color: #334155; font-size: 13px; line-height: 1.55; }
 .iur-root .iur-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--iur-line); border-radius: 10px; background: #f8fafc; }
 .iur-root .iur-filters label { display: grid; gap: 5px; min-width: 150px; color: #475569; font-size: 12px; font-weight: 600; }

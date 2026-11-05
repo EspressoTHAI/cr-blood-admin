@@ -1,8 +1,6 @@
 /* รายงานข้อมูลประกอบการใช้เลือดอย่างสมเหตุผล — scope ทั้งหมดด้วย .rur-root
    ส่วน Hb ใช้สีกลาง (น้ำเงินเทา) สีเดียว ไม่ใช้แดง/เขียวสื่อว่าถูกหรือผิด */
 .rur-root { --rur-ink: #1e293b; --rur-muted: #64748b; --rur-line: #e2e8f0; --rur-neutral: #5b7190; --rur-neutral-soft: #e6ecf3; display: grid; gap: 16px; min-width: 0; color: var(--rur-ink); }
-.rur-root .rur-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; }
-.rur-root .rur-heading p { margin: 6px 0 0; color: var(--rur-muted); font-size: 13px; line-height: 1.5; }
 .rur-root .rur-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--rur-line); border-radius: 10px; background: #f8fafc; }
 .rur-root .rur-filters label { display: grid; gap: 5px; min-width: 160px; color: #475569; font-size: 12px; font-weight: 600; }
 .rur-root .rur-filters input, .rur-root .rur-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--rur-ink); font: inherit; font-size: 13px; }

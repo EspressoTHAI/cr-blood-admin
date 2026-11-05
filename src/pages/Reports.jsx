@@ -102,8 +102,8 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
     {
       id: "relative-donors",
       icon: "family",
-      title: "การลงทะเบียนญาติบริจาคทดแทน",
-      description: "คำขอรายผู้ป่วยที่มีการลงทะเบียนญาติ ราย รพ. รายเดือน และตัวชี้วัดปี 2569",
+      title: "ญาติบริจาคทดแทน",
+      description: "คำขอรายผู้ป่วยที่มีญาติบริจาคทดแทน ราย รพ. รายเดือน และตัวชี้วัดปี 2569",
     },
     {
       id: "issued-unused",

@@ -1,7 +1,5 @@
 /* รายงานการลงทะเบียนญาติบริจาคทดแทน — scope ทั้งหมดด้วย .rdr-root */
 .rdr-root { --rdr-ink: #1e293b; --rdr-muted: #64748b; --rdr-line: #e2e8f0; --rdr-series-1: #2b6cb0; --rdr-series-2: #8aa4c8; display: grid; gap: 16px; min-width: 0; color: var(--rdr-ink); }
-.rdr-root .rdr-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; }
-.rdr-root .rdr-heading p { margin: 6px 0 0; color: var(--rdr-muted); font-size: 13px; line-height: 1.5; }
 .rdr-root .rdr-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--rdr-line); border-radius: 10px; background: #f8fafc; }
 .rdr-root .rdr-filters label { display: grid; gap: 5px; min-width: 160px; color: #475569; font-size: 12px; font-weight: 600; }
 .rdr-root .rdr-filters input, .rdr-root .rdr-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--rdr-ink); font: inherit; font-size: 13px; }
@@ -17,6 +15,7 @@
 .rdr-root .rdr-kpi { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px; border: 1px solid #c8daf0; border-radius: 12px; background: #f3f8ff; }
 .rdr-root .rdr-kpi h3 { margin: 6px 0 4px; font-size: 16px; }
 .rdr-root .rdr-kpi small { color: var(--rdr-muted); font-size: 12px; }
+.rdr-root .rdr-kpi .rdr-kpi-list { margin: 0 0 6px; color: #24518a; font-size: 13px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere; }
 .rdr-root .rdr-kpi-tag { display: inline-block; padding: 2px 8px; border-radius: 99px; background: #e0ecfb; color: #24518a; font-size: 11px; font-weight: 700; }
 .rdr-root .rdr-kpi-status { display: inline-flex; align-items: center; gap: 7px; padding: 6px 12px; border: 1px solid; border-radius: 99px; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .rdr-root .rdr-kpi-status b { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: #fff; font-size: 11px; }
