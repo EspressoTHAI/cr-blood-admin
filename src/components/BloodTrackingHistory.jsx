@@ -22,7 +22,7 @@ function BloodTrackingHistory({ apiBaseUrl, showToast, refreshTrigger }) {
   }, [apiBaseUrl, refreshTrigger]);
 
   return (
-    <div className="tracking-section" style={{ marginTop: '40px' }}>
+    <div className="tracking-section blood-tracking-history-responsive" style={{ marginTop: '40px' }}>
       <div className="section-header-modern">
         <h3>📦 บันทึกประวัติโลจิสติกส์และการกระจายถุงโลหิตเครือข่ายจังหวัด (ย้อนหลัง)</h3>
       </div>
@@ -80,6 +80,99 @@ function BloodTrackingHistory({ apiBaseUrl, showToast, refreshTrigger }) {
           </tbody>
         </table>
       </div>
+
+      <style>{`
+        .blood-tracking-history-responsive,
+        .blood-tracking-history-responsive * {
+          box-sizing: border-box;
+        }
+
+        .blood-tracking-history-responsive {
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+        }
+
+        .blood-tracking-history-responsive .section-header-modern {
+          max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+
+        .blood-tracking-history-responsive .section-header-modern h3 {
+          line-height: 1.5;
+          overflow-wrap: anywhere;
+        }
+
+        .blood-tracking-history-responsive .table-responsive-modern {
+          display: block;
+          width: 100%;
+          max-width: 100%;
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
+        }
+
+        .blood-tracking-history-responsive table {
+          width: 100%;
+          max-width: 100%;
+        }
+
+        .blood-tracking-history-responsive .bag-tags-container {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          min-width: 0;
+          overflow-wrap: anywhere;
+        }
+
+        .blood-tracking-history-responsive .issued-bag-serial {
+          max-width: 100%;
+          overflow-wrap: anywhere;
+          word-break: break-word;
+        }
+
+        @media (max-width: 900px) {
+          .blood-tracking-history-responsive {
+            margin-top: 24px !important;
+          }
+
+          .blood-tracking-history-responsive .section-header-modern h3 {
+            font-size: clamp(15px, 2.2vw, 18px);
+          }
+
+          .blood-tracking-history-responsive .table-responsive-modern table {
+            min-width: 760px;
+          }
+        }
+
+        @media (max-width: 600px) {
+          .blood-tracking-history-responsive {
+            margin-top: 20px !important;
+          }
+
+          .blood-tracking-history-responsive .section-header-modern {
+            padding: 12px;
+          }
+
+          .blood-tracking-history-responsive .section-header-modern h3 {
+            font-size: 15px;
+            line-height: 1.45;
+          }
+
+          .blood-tracking-history-responsive .table-responsive-modern table {
+            min-width: 680px;
+          }
+
+          .blood-tracking-history-responsive .table-responsive-modern th,
+          .blood-tracking-history-responsive .table-responsive-modern td {
+            padding: 8px;
+            font-size: 12px;
+          }
+
+          .blood-tracking-history-responsive .bag-tags-container {
+            gap: 4px;
+          }
+        }
+      `}</style>
     </div>
   );
 }

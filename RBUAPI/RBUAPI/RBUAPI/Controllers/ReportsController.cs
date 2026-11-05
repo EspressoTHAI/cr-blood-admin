@@ -1,0 +1,2162 @@
+﻿using System.Data;
+using CrBloodBank.Api.Data;
+using CrBloodBank.Api.Models;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.EntityFrameworkCore;
+using RBUAPI.Models;
+
+namespace CrBloodBank.Api.Controllers
+{
+    [ApiController]
+    [Route("api/reports")]
+    [Authorize]
+    public sealed class ReportsController : ControllerBase
+    {
+        private const int MaxRequestDetails = 2000;
+        private readonly AppDbContext _context;
+
+        public ReportsController(AppDbContext context)
+        {
+            _context = context;
+        }
+
+        [HttpGet("provincial-overview")]
+        public async Task<IActionResult> GetProvincialOverview(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var requestLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var hospitalsQuery = _context.Hospitals.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                hospitalsQuery = hospitalsQuery.Where(hospital => hospital.id == scopedHospitalId.Value);
+
+            var hospitals = await hospitalsQuery
+                .OrderBy(hospital => hospital.name)
+                .Select(hospital => new
+                {
+                    hospitalId = hospital.id,
+                    hospitalName = hospital.name,
+                    hospitalType = hospital.type
+                })
+                .ToListAsync(cancellationToken);
+            var requestQuery = _context.BloodRequests.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                requestQuery = requestQuery.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                requestQuery = requestQuery.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                requestQuery = requestQuery.Where(request => request.CreatedAt < endExclusive);
+            }
+
+            var requestSummaries = await requestQuery
+                .GroupBy(request => request.RequestingHospitalId)
+                .Select(group => new
+                {
+                    hospitalId = group.Key,
+                    totalRequests = group.Count(),
+                    pendingRequests = group.Count(request => request.Status == "Submitted" || request.Status == "Acknowledged" || request.Status == "Approved" || request.Status == "Shipping" || request.Status == "Outstanding"),
+                    outstandingRequests = group.Count(request => request.Status == "Outstanding" || (request.OutstandingQuantity > 0 && request.Status != "Cancelled" && request.Status != "Rejected" && request.Status != "PickupExpired" && request.Status != "Completed")),
+                    completedRequests = group.Count(request => request.Status == "Completed"),
+                    cancelledRequests = group.Count(request => request.Status == "Cancelled" || request.Status == "Rejected" || request.Status == "PickupExpired"),
+                    inTransitRequests = group.Count(request => request.Status == "Shipping")
+                })
+                .ToListAsync(cancellationToken);
+
+            var requestDetailsQuery = requestQuery
+                .OrderByDescending(request => request.CreatedAt)
+                .ThenByDescending(request => request.Id)
+                .Select(request => new
+                {
+                    id = request.Id,
+                    hospitalId = request.RequestingHospitalId,
+                    requestType = request.RequestType,
+                    patientName = request.PatientName,
+                    diagnosis = request.Diagnosis,
+                    bloodType = request.BloodType,
+                    productCode = request.productCode,
+                    amount = request.Amount,
+                    approvedQuantity = request.ApprovedQuantity,
+                    outstandingQuantity = request.OutstandingQuantity,
+                    status = request.Status,
+                    createdAt = request.CreatedAt
+                });
+            var requestDetails = await requestDetailsQuery
+                .Take(requestLimit + 1)
+                .ToListAsync(cancellationToken);
+            var isTruncated = requestDetails.Count > requestLimit;
+            if (isTruncated)
+                requestDetails.RemoveAt(requestDetails.Count - 1);
+
+            var requestCountByHospital = requestSummaries.ToDictionary(summary => summary.hospitalId);
+            var stockRows = await ReadStockSummaryAsync(scopedHospitalId, cancellationToken);
+            var inTransitRows = await _context.BloodUnits
+                .AsNoTracking()
+                .Where(unit => unit.Status == "InTransit" && (!scopedHospitalId.HasValue || unit.HospitalId == scopedHospitalId.Value))
+                .GroupBy(unit => new { unit.HospitalId, unit.BloodType })
+                .Select(group => new TransitSummaryRow(group.Key.HospitalId, group.Key.BloodType, group.Count()))
+                .ToListAsync(cancellationToken);
+
+            // ค่าขั้นต่ำจาก hospital_min_stocks: คอลัมน์ใน DB เป็น nullable จึง project เป็น int? แล้วถือว่า null = 0
+            // ตารางไม่มี unique key (hospital_id, product_code) ถ้ามีแถวซ้ำใช้แถวที่ id มากที่สุด
+            var minStockQuery = _context.HospitalMinStocks.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                minStockQuery = minStockQuery.Where(min => min.HospitalId == scopedHospitalId.Value);
+            var minStockRows = await minStockQuery
+                .Select(min => new
+                {
+                    min.Id,
+                    min.HospitalId,
+                    min.ProductCode,
+                    MinO = (int?)min.MinO,
+                    MinA = (int?)min.MinA,
+                    MinB = (int?)min.MinB,
+                    MinAb = (int?)min.MinAb
+                })
+                .ToListAsync(cancellationToken);
+            var minStockByHospital = minStockRows
+                .Where(row => !string.IsNullOrWhiteSpace(row.ProductCode))
+                .GroupBy(row => row.HospitalId)
+                .ToDictionary(
+                    hospitalGroup => hospitalGroup.Key,
+                    hospitalGroup => hospitalGroup
+                        .GroupBy(row => row.ProductCode!.Trim().ToUpperInvariant())
+                        .ToDictionary(
+                            productGroup => productGroup.Key,
+                            productGroup =>
+                            {
+                                var latest = productGroup.OrderByDescending(row => row.Id).First();
+                                return new Dictionary<string, int>
+                                {
+                                    ["O"] = Math.Max(0, latest.MinO ?? 0),
+                                    ["A"] = Math.Max(0, latest.MinA ?? 0),
+                                    ["B"] = Math.Max(0, latest.MinB ?? 0),
+                                    ["AB"] = Math.Max(0, latest.MinAb ?? 0)
+                                };
+                            }));
+
+            var stockByHospital = stockRows.GroupBy(row => row.HospitalId).ToDictionary(group => group.Key, group => group.ToList());
+            var transitByHospital = inTransitRows.GroupBy(row => row.HospitalId).ToDictionary(group => group.Key, group => group.ToList());
+            var hospitalSummaries = hospitals.Select(hospital =>
+            {
+                var stocks = stockByHospital.GetValueOrDefault(hospital.hospitalId) ?? new List<StockSummaryRow>();
+                var transit = transitByHospital.GetValueOrDefault(hospital.hospitalId) ?? new List<TransitSummaryRow>();
+                requestCountByHospital.TryGetValue(hospital.hospitalId, out var requests);
+                var stockByGroup = BuildQuantityMap(stocks, row => row.BloodGroup, new[] { "O", "A", "B", "AB" });
+                var stockByProduct = BuildQuantityMap(stocks, row => row.ProductCode, new[] { "PRC", "FFP", "PC", "CRYO" });
+                var transitByGroup = transit.ToDictionary(row => row.BloodGroup ?? "", row => row.Quantity, StringComparer.OrdinalIgnoreCase);
+                return new
+                {
+                    hospitalId = hospital.hospitalId,
+                    hospitalName = hospital.hospitalName,
+                    hospitalType = hospital.hospitalType,
+                    totalStock = stocks.Sum(row => row.Quantity),
+                    stockByGroup,
+                    stockByProduct,
+                    totalRequests = requests?.totalRequests ?? 0,
+                    pendingRequests = requests?.pendingRequests ?? 0,
+                    outstandingRequests = requests?.outstandingRequests ?? 0,
+                    inTransitRequests = requests?.inTransitRequests ?? 0,
+                    inTransitBags = transit.Sum(row => row.Quantity),
+                    transitByGroup,
+                    minStock = minStockByHospital.GetValueOrDefault(hospital.hospitalId) ?? new Dictionary<string, Dictionary<string, int>>(),
+                    stockByProductAndGroup = stocks
+                        .Where(row => row.ProductCode.Length > 0)
+                        .GroupBy(row => row.ProductCode)
+                        .ToDictionary(
+                            productGroup => productGroup.Key,
+                            productGroup => new[] { "O", "A", "B", "AB" }.ToDictionary(
+                                group => group,
+                                group => productGroup.Where(row => row.BloodGroup == group).Sum(row => row.Quantity)))
+                };
+            })
+            .OrderBy(hospital => hospital.hospitalType == "HUB" ? 0 : hospital.hospitalType == "NODE" ? 1 : 2)
+            .ThenBy(hospital => hospital.hospitalName)
+            .ToList();
+
+            var stockByGroupOverall = BuildQuantityMap(stockRows, row => row.BloodGroup, new[] { "O", "A", "B", "AB" });
+            var stockByProductOverall = BuildQuantityMap(stockRows, row => row.ProductCode, new[] { "PRC", "FFP", "PC", "CRYO" });
+            var transitByGroupOverall = inTransitRows
+                .GroupBy(row => row.BloodGroup ?? "", StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Sum(row => row.Quantity), StringComparer.OrdinalIgnoreCase);
+            var hospitalNames = hospitals.ToDictionary(hospital => hospital.hospitalId, hospital => hospital.hospitalName);
+            var requests = requestDetails.Select(request => new
+            {
+                request.id,
+                request.hospitalId,
+                hospitalName = hospitalNames.GetValueOrDefault(request.hospitalId, $"รพ. #{request.hospitalId}"),
+                request.requestType,
+                request.patientName,
+                request.diagnosis,
+                request.bloodType,
+                request.productCode,
+                request.amount,
+                request.approvedQuantity,
+                request.outstandingQuantity,
+                request.status,
+                request.createdAt
+            }).ToList();
+
+            var totalRequests = requestSummaries.Sum(summary => summary.totalRequests);
+            // HUB_ADMIN เห็นตัวชี้วัดระดับเครือข่ายเสมอ (ไม่ใช้ตัวกรอง รพ.) ส่วนผู้ใช้อื่นเห็นเฉพาะ รพ. ตัวเอง
+            var kpi2569 = isHubAdmin
+                ? await BuildCommunityDonorKpiAsync(startDate, endDate, cancellationToken)
+                : await BuildOwnHospitalDonorKpiAsync(scopedHospitalId!.Value, startDate, endDate, cancellationToken);
+            return Ok(new
+            {
+                success = true,
+                kpi2569,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId, startDate, endDate },
+                kpi = new
+                {
+                    totalStockBags = stockRows.Sum(row => row.Quantity),
+                    totalRequestsInPeriod = totalRequests,
+                    pendingRequests = requestSummaries.Sum(summary => summary.pendingRequests),
+                    outstandingRequests = requestSummaries.Sum(summary => summary.outstandingRequests),
+                    completedRequests = requestSummaries.Sum(summary => summary.completedRequests),
+                    cancelledRequests = requestSummaries.Sum(summary => summary.cancelledRequests),
+                    inTransitBags = inTransitRows.Sum(row => row.Quantity),
+                    inTransitRequests = requestSummaries.Sum(summary => summary.inTransitRequests)
+                },
+                stockByGroup = stockByGroupOverall,
+                stockByProduct = stockByProductOverall,
+                inTransitBagsByGroup = transitByGroupOverall,
+                hospitalSummaries,
+                requests,
+                totalRequestCount = totalRequests,
+                limit = requestLimit,
+                isTruncated
+            });
+        }
+
+        [HttpGet("blood-demand-shortage")]
+        public async Task<IActionResult> GetBloodDemandShortage(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var detailLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var excludedStatuses = new[] { "cancelled", "rejected", "expired", "pickupexpired" };
+            var requestQuery = _context.BloodRequests.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                requestQuery = requestQuery.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+
+            // Demand is grouped by request creation date. Date-only query values are interpreted
+            // in the same server-local date basis as the existing report endpoint.
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                requestQuery = requestQuery.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                requestQuery = requestQuery.Where(request => request.CreatedAt < endExclusive);
+            }
+            requestQuery = requestQuery.Where(request => request.CreatedAt.HasValue &&
+                (request.Status == null || !excludedStatuses.Contains(request.Status.ToLower())));
+
+            // All demand metrics are aggregated directly from request rows before any joins.
+            var totalRequests = await requestQuery.Select(request => request.Id).Distinct().CountAsync(cancellationToken);
+            var totals = await requestQuery
+                .GroupBy(_ => 1)
+                .Select(group => new
+                {
+                    totalRequested = group.Sum(request => request.Amount > 0 ? request.Amount : 0),
+                    totalApproved = group.Sum(request => request.Amount > 0 && (request.ApprovedQuantity ?? 0) > 0
+                        ? ((request.ApprovedQuantity ?? 0) < request.Amount ? (request.ApprovedQuantity ?? 0) : request.Amount)
+                        : 0),
+                    totalOutstanding = group.Sum(request => (request.OutstandingQuantity ?? 0) > 0 ? request.OutstandingQuantity!.Value : 0),
+                    waitingApprovalRequests = group.Count(request => request.Status == "Submitted" || request.Status == "Acknowledged")
+                })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            var byBloodGroup = await requestQuery
+                .GroupBy(request => request.BloodType)
+                .Select(group => new
+                {
+                    bloodGroup = group.Key,
+                    totalRequests = group.Select(request => request.Id).Distinct().Count(),
+                    totalRequested = group.Sum(request => request.Amount > 0 ? request.Amount : 0)
+                })
+                .OrderByDescending(row => row.totalRequested)
+                .ToListAsync(cancellationToken);
+
+            var productAggregates = await requestQuery
+                .GroupBy(request => request.productCode)
+                .Select(group => new
+                {
+                    productCode = group.Key,
+                    totalRequests = group.Select(request => request.Id).Distinct().Count(),
+                    totalRequested = group.Sum(request => request.Amount > 0 ? request.Amount : 0)
+                })
+                .ToListAsync(cancellationToken);
+            var productCodes = productAggregates.Where(row => row.productCode != null).Select(row => row.productCode!).Distinct().ToList();
+            var productNames = await _context.BloodProducts.AsNoTracking()
+                .Where(product => productCodes.Contains(product.ProductCode))
+                .Select(product => new { product.ProductCode, product.ProductName })
+                .ToDictionaryAsync(product => product.ProductCode, product => product.ProductName, cancellationToken);
+            var byProduct = productAggregates
+                .Select(row => new
+                {
+                    productCode = row.productCode,
+                    productName = row.productCode != null && productNames.TryGetValue(row.productCode, out var name) ? name : null,
+                    totalRequests = row.totalRequests,
+                    totalRequested = row.totalRequested
+                })
+                .OrderByDescending(row => row.totalRequested)
+                .ToList();
+
+            var monthlyTrendRows = await requestQuery
+                .GroupBy(request => new { Year = request.CreatedAt!.Value.Year, Month = request.CreatedAt.Value.Month })
+                .Select(group => new
+                {
+                    year = group.Key.Year,
+                    month = group.Key.Month,
+                    totalRequests = group.Select(request => request.Id).Distinct().Count(),
+                    totalRequested = group.Sum(request => request.Amount > 0 ? request.Amount : 0)
+                })
+                .OrderBy(row => row.year).ThenBy(row => row.month)
+                .ToListAsync(cancellationToken);
+            var monthlyTrend = monthlyTrendRows.Select(row => new
+            {
+                row.year,
+                row.month,
+                monthKey = $"{row.year:D4}-{row.month:D2}",
+                row.totalRequests,
+                row.totalRequested
+            }).ToList();
+
+            var hospitalAggregates = await requestQuery
+                .GroupBy(request => request.RequestingHospitalId)
+                .Select(group => new
+                {
+                    hospitalId = group.Key,
+                    totalRequests = group.Select(request => request.Id).Distinct().Count(),
+                    totalRequested = group.Sum(request => request.Amount > 0 ? request.Amount : 0),
+                    totalApproved = group.Sum(request => request.Amount > 0 && (request.ApprovedQuantity ?? 0) > 0
+                        ? ((request.ApprovedQuantity ?? 0) < request.Amount ? (request.ApprovedQuantity ?? 0) : request.Amount)
+                        : 0),
+                    totalOutstanding = group.Sum(request => (request.OutstandingQuantity ?? 0) > 0 ? request.OutstandingQuantity!.Value : 0)
+                })
+                .ToListAsync(cancellationToken);
+            var hospitalIds = hospitalAggregates.Select(row => row.hospitalId).Distinct().ToList();
+            var hospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospitalIds.Contains(hospital.id))
+                .Select(hospital => new { hospital.id, hospital.name })
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var byHospital = hospitalAggregates
+                .Select(row => new
+                {
+                    hospitalId = row.hospitalId,
+                    hospitalName = hospitalNames.GetValueOrDefault(row.hospitalId, $"รพ. #{row.hospitalId}"),
+                    totalRequests = row.totalRequests,
+                    totalRequested = row.totalRequested,
+                    totalApproved = row.totalApproved,
+                    totalOutstanding = row.totalOutstanding
+                })
+                .OrderByDescending(row => row.totalRequested)
+                .ThenBy(row => row.hospitalName)
+                .ToList();
+
+            var hospitalNamesInScope = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => !scopedHospitalId.HasValue || hospital.id == scopedHospitalId.Value)
+                .Select(hospital => new { hospital.id, hospital.name })
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var requestDetailsQuery = requestQuery
+                .OrderByDescending(request => request.CreatedAt)
+                .ThenByDescending(request => request.Id)
+                .Select(request => new
+                {
+                    requestId = request.Id,
+                    hospitalId = request.RequestingHospitalId,
+                    createdAt = request.CreatedAt,
+                    bloodGroup = request.BloodType,
+                    productCode = request.productCode,
+                    amount = request.Amount > 0 ? request.Amount : 0,
+                    approvedQuantity = request.Amount > 0 && (request.ApprovedQuantity ?? 0) > 0
+                        ? ((request.ApprovedQuantity ?? 0) < request.Amount ? (request.ApprovedQuantity ?? 0) : request.Amount)
+                        : 0,
+                    outstandingQuantity = (request.OutstandingQuantity ?? 0) > 0 ? request.OutstandingQuantity!.Value : 0,
+                    status = request.Status
+                });
+            var requestTotalCount = await requestQuery.CountAsync(cancellationToken);
+            var requestDetails = await requestDetailsQuery.Take(detailLimit + 1).ToListAsync(cancellationToken);
+            var requestsTruncated = requestDetails.Count > detailLimit;
+            if (requestsTruncated) requestDetails.RemoveAt(requestDetails.Count - 1);
+            var requests = requestDetails.Select(row => new
+            {
+                row.requestId,
+                row.hospitalId,
+                hospitalName = hospitalNamesInScope.GetValueOrDefault(row.hospitalId, $"รพ. #{row.hospitalId}"),
+                row.createdAt,
+                row.bloodGroup,
+                row.productCode,
+                row.amount,
+                row.approvedQuantity,
+                row.outstandingQuantity,
+                row.status
+            }).ToList();
+
+            // Event date filters are applied to the event timestamp, independently from the
+            // request-created date filter used for demand and current request snapshot metrics.
+            var eventStart = startDate?.Date;
+            var eventEndExclusive = endDate?.Date.AddDays(1);
+            var statusEventQuery = from log in _context.RequestStatusLogs.AsNoTracking()
+                                   join request in _context.BloodRequests.AsNoTracking() on log.RequestId equals request.Id
+                                   where (!scopedHospitalId.HasValue || request.RequestingHospitalId == scopedHospitalId.Value)
+                                      && (log.Status == "Approved" || log.Status == "Outstanding" || log.Status == "Shipping")
+                                      && (!eventStart.HasValue || log.CreatedAt >= eventStart.Value)
+                                      && (!eventEndExclusive.HasValue || log.CreatedAt < eventEndExclusive.Value)
+                                   select new
+                                   {
+                                       requestId = request.Id,
+                                       hospitalId = request.RequestingHospitalId,
+                                       log.Status,
+                                       log.Description,
+                                       log.CreatedAt
+                                   };
+            var statusEventCount = await statusEventQuery.CountAsync(cancellationToken);
+            var statusEvents = await statusEventQuery.OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.requestId)
+                .Take(detailLimit + 1).ToListAsync(cancellationToken);
+            var statusEventsTruncated = statusEvents.Count > detailLimit;
+            if (statusEventsTruncated) statusEvents.RemoveAt(statusEvents.Count - 1);
+            var requestStatusEvents = statusEvents.Select(row => new
+            {
+                eventLevel = "Request",
+                eventType = row.Status,
+                row.requestId,
+                hospitalId = row.hospitalId,
+                hospitalName = hospitalNamesInScope.GetValueOrDefault(row.hospitalId, $"รพ. #{row.hospitalId}"),
+                eventDate = row.CreatedAt,
+                description = row.Description
+            }).ToList();
+
+            var actionTypes = new[] { "ApproveAllocation", "ApproveOutstandingAllocation", "Shipping", "Receive", "Transfuse" };
+            var linkedHistoryQuery = from history in _context.BloodUnitHistories.AsNoTracking()
+                                     join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                     join request in _context.BloodRequests.AsNoTracking() on unit.BloodRequestId equals request.Id
+                                     where actionTypes.Contains(history.ActionType)
+                                        && (!scopedHospitalId.HasValue || request.RequestingHospitalId == scopedHospitalId.Value)
+                                        && (!eventStart.HasValue || history.CreatedAt >= eventStart.Value)
+                                        && (!eventEndExclusive.HasValue || history.CreatedAt < eventEndExclusive.Value)
+                                     select new
+                                     {
+                                         history.Id,
+                                         eventType = history.ActionType,
+                                         requestId = request.Id,
+                                         hospitalId = request.RequestingHospitalId,
+                                         unitId = unit.Id,
+                                         bagNumber = unit.BagNumber,
+                                         bloodGroup = unit.BloodType,
+                                         productCode = unit.ProductCode,
+                                         eventDate = history.CreatedAt,
+                                         history.OldStatus,
+                                         history.NewStatus,
+                                         history.LocationId
+                                     };
+
+            var eventBagCounts = await linkedHistoryQuery
+                .Where(row => row.eventType == "Receive" || row.eventType == "Transfuse")
+                .GroupBy(row => row.eventType)
+                .Select(group => new { eventType = group.Key, bagCount = group.Select(row => row.unitId).Distinct().Count() })
+                .ToListAsync(cancellationToken);
+            var receivedBags = eventBagCounts.FirstOrDefault(row => row.eventType == "Receive")?.bagCount ?? 0;
+            var transfusedBags = eventBagCounts.FirstOrDefault(row => row.eventType == "Transfuse")?.bagCount ?? 0;
+
+            var unitEventCount = await linkedHistoryQuery.CountAsync(cancellationToken);
+            var unitEventRows = await linkedHistoryQuery.OrderByDescending(row => row.eventDate).ThenByDescending(row => row.Id)
+                .Take(detailLimit + 1).ToListAsync(cancellationToken);
+            var unitEventsTruncated = unitEventRows.Count > detailLimit;
+            if (unitEventsTruncated) unitEventRows.RemoveAt(unitEventRows.Count - 1);
+            var unitEvents = unitEventRows.Select(row => new
+            {
+                eventLevel = "BloodUnit",
+                row.eventType,
+                row.requestId,
+                hospitalId = row.hospitalId,
+                hospitalName = hospitalNamesInScope.GetValueOrDefault(row.hospitalId, $"รพ. #{row.hospitalId}"),
+                row.unitId,
+                row.bagNumber,
+                row.bloodGroup,
+                row.productCode,
+                row.eventDate,
+                row.OldStatus,
+                row.NewStatus,
+                row.LocationId
+            }).ToList();
+            var approvalShippingEvents = unitEvents.Where(row => row.eventType == "ApproveAllocation" || row.eventType == "ApproveOutstandingAllocation" || row.eventType == "Shipping").ToList();
+            var receiveTransfuseEvents = unitEvents.Where(row => row.eventType == "Receive" || row.eventType == "Transfuse").ToList();
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate, endDate, demandDateField = "BloodRequest.CreatedAt", eventDateField = "Event.CreatedAt", endDateInclusive = true },
+                kpi = new
+                {
+                    totalRequests,
+                    totalRequested = totals?.totalRequested ?? 0,
+                    totalApproved = totals?.totalApproved ?? 0,
+                    totalOutstanding = totals?.totalOutstanding ?? 0,
+                    waitingApprovalRequests = totals?.waitingApprovalRequests ?? 0,
+                    receivedBags,
+                    transfusedBags,
+                    requestSnapshotNote = "ApprovedQuantity และ OutstandingQuantity เป็นค่าปัจจุบันของคำขอที่สร้างในช่วงวันที่เลือก",
+                    eventMetricNote = "Received/Transfused นับ BloodUnitId ไม่ซ้ำจาก Event Date เฉพาะถุงที่เชื่อมกลับ Request ได้"
+                },
+                byBloodGroup,
+                byProduct,
+                monthlyTrend,
+                byHospital,
+                requests,
+                requestStatusEvents,
+                approvalShippingEvents,
+                receiveTransfuseEvents,
+                detailCounts = new
+                {
+                    requests = requestTotalCount,
+                    requestStatusEvents = statusEventCount,
+                    unitEvents = unitEventCount
+                },
+                limit = detailLimit,
+                isTruncated = requestsTruncated || statusEventsTruncated || unitEventsTruncated,
+                truncation = new { requests = requestsTruncated, requestStatusEvents = statusEventsTruncated, unitEvents = unitEventsTruncated },
+                dataLimitations = new[]
+                {
+                    "Demand ใช้วันสร้าง BloodRequest.CreatedAt; ApprovedQuantity และ OutstandingQuantity เป็นค่าปัจจุบัน ไม่ใช่ยอดย้อนหลัง",
+                    "คำขอที่ไม่มี CreatedAt จะไม่ถูกรวม เพราะไม่สามารถใช้จัดเข้าช่วงวันที่และแนวโน้มรายเดือนได้",
+                    "OutstandingQuantity คือจำนวนที่ยังไม่ได้รับอนุมัติ ไม่ใช่จำนวนอนุมัติแล้วแต่ยังไม่ได้รับเลือด",
+                    "Received/Transfused และประวัติระดับถุงแสดงเฉพาะ Unit ที่ยังเชื่อมกลับ BloodRequest ได้; รายการที่ BloodRequestId ถูกล้างจะไม่ปรากฏ",
+                    "Status Log เป็น Event ระดับคำขอ ส่วน BloodUnitHistory เป็น Event ระดับถุง ห้ามนำจำนวน Event มาบวกเป็นจำนวนถุง",
+                    "Product แสดงตาม ProductCode และชื่อจาก bloodproducts เมื่อพบข้อมูลตรงกัน; ไม่กำหนดชื่อทดแทนเมื่อไม่มีข้อมูล"
+                }
+            });
+        }
+
+        [HttpGet("wait-time")]
+        public async Task<IActionResult> GetWaitTimeReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? status,
+            [FromQuery] int page = 1,
+            [FromQuery] int pageSize = 50,
+            CancellationToken cancellationToken = default)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var requestedPage = Math.Max(1, page);
+            var safePageSize = Math.Clamp(pageSize, 1, 200);
+            var now = DateTime.Now;
+            var statusFilter = string.IsNullOrWhiteSpace(status) ? null : status.Trim();
+            var scopeQuery = _context.BloodRequests.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                scopeQuery = scopeQuery.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+            if (statusFilter != null)
+                scopeQuery = scopeQuery.Where(request => request.Status == statusFilter);
+
+            var requestQuery = scopeQuery;
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                requestQuery = requestQuery.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                requestQuery = requestQuery.Where(request => request.CreatedAt < endExclusive);
+            }
+
+            var completedStatuses = new[] { "Completed" };
+            var activeStatuses = new[] { "Submitted", "Pending", "Acknowledged", "Approved", "Outstanding", "Shipping" };
+            var totalRequests = await requestQuery.Select(request => request.Id).Distinct().CountAsync(cancellationToken);
+            var completedCount = await requestQuery.CountAsync(request => request.Status != null && completedStatuses.Contains(request.Status), cancellationToken);
+            var inProgressQuery = requestQuery.Where(request => request.Status != null && activeStatuses.Contains(request.Status));
+            var inProgressCount = await inProgressQuery.Select(request => request.Id).Distinct().CountAsync(cancellationToken);
+            var missingCreatedAtCount = await scopeQuery.CountAsync(request => !request.CreatedAt.HasValue, cancellationToken);
+
+            // Event tables are reduced to one timestamp per request before they are joined to requests.
+            var completedAtByRequest = _context.RequestStatusLogs.AsNoTracking()
+                .Where(log => log.Status == "Completed")
+                .GroupBy(log => log.RequestId)
+                .Select(group => new { RequestId = group.Key, EventAt = group.Min(log => log.CreatedAt) });
+            var acknowledgedAtByRequest = _context.RequestStatusLogs.AsNoTracking()
+                .Where(log => log.Status == "Acknowledged")
+                .GroupBy(log => log.RequestId)
+                .Select(group => new { RequestId = group.Key, EventAt = group.Min(log => log.CreatedAt) });
+
+            var approvalAtByRequest = from history in _context.BloodUnitHistories.AsNoTracking()
+                                      join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                      join request in requestQuery on unit.BloodRequestId equals (int?)request.Id
+                                      where history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation"
+                                      group history by request.Id into allocationGroup
+                                      select new { RequestId = allocationGroup.Key, EventAt = allocationGroup.Min(history => history.CreatedAt) };
+            var shippingAtByRequest = from history in _context.BloodUnitHistories.AsNoTracking()
+                                      join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                      join request in requestQuery on unit.BloodRequestId equals (int?)request.Id
+                                      where history.ActionType == "Shipping"
+                                      group history by request.Id into shippingGroup
+                                      select new { RequestId = shippingGroup.Key, EventAt = shippingGroup.Min(history => history.CreatedAt) };
+
+            var completedDurations = from request in requestQuery
+                                     join completion in completedAtByRequest on request.Id equals completion.RequestId
+                                     where request.Status != null && completedStatuses.Contains(request.Status)
+                                        && request.CreatedAt.HasValue && completion.EventAt >= request.CreatedAt.Value
+                                     select EF.Functions.DateDiffMinute(request.CreatedAt!.Value, completion.EventAt);
+            var completedDurationCount = await completedDurations.CountAsync(cancellationToken);
+            var averageCompletedMinutes = await completedDurations.Select(minutes => (double?)minutes).AverageAsync(cancellationToken);
+
+            var currentWaitDurations = inProgressQuery
+                .Where(request => request.CreatedAt.HasValue && request.CreatedAt.Value <= now)
+                .Select(request => EF.Functions.DateDiffMinute(request.CreatedAt!.Value, now));
+            var currentWaitCount = await currentWaitDurations.CountAsync(cancellationToken);
+            var maximumCurrentWaitMinutes = await currentWaitDurations.Select(minutes => (int?)minutes).MaxAsync(cancellationToken);
+
+            var submitToAcknowledge = requestQuery
+                .Where(request => request.CreatedAt.HasValue && request.AcknowledgedDate.HasValue && request.AcknowledgedDate.Value >= request.CreatedAt.Value)
+                .Select(request => EF.Functions.DateDiffMinute(request.CreatedAt!.Value, request.AcknowledgedDate!.Value));
+            var submitToAcknowledgeCount = await submitToAcknowledge.CountAsync(cancellationToken);
+            var averageSubmitToAcknowledgeMinutes = await submitToAcknowledge.Select(minutes => (double?)minutes).AverageAsync(cancellationToken);
+
+            var acknowledgeToAllocation = from request in requestQuery
+                                         join approval in approvalAtByRequest on request.Id equals approval.RequestId
+                                         where request.AcknowledgedDate.HasValue && approval.EventAt >= request.AcknowledgedDate.Value
+                                         select EF.Functions.DateDiffMinute(request.AcknowledgedDate!.Value, approval.EventAt);
+            var acknowledgeToAllocationCount = await acknowledgeToAllocation.CountAsync(cancellationToken);
+            var averageAcknowledgeToAllocationMinutes = await acknowledgeToAllocation.Select(minutes => (double?)minutes).AverageAsync(cancellationToken);
+
+            var allocationToShipping = from request in requestQuery
+                                       join approval in approvalAtByRequest on request.Id equals approval.RequestId
+                                       join shipping in shippingAtByRequest on request.Id equals shipping.RequestId
+                                       where shipping.EventAt >= approval.EventAt
+                                       select EF.Functions.DateDiffMinute(approval.EventAt, shipping.EventAt);
+            var allocationToShippingCount = await allocationToShipping.CountAsync(cancellationToken);
+            var averageAllocationToShippingMinutes = await allocationToShipping.Select(minutes => (double?)minutes).AverageAsync(cancellationToken);
+
+            // ช่วง "ส่ง → รับ": Receive แรกของคำขอที่เกิดตั้งแต่ Shipping แรก (ตัด Receive ที่ HUB ก่อนส่งออก)
+            var receiveAtByRequest = from history in _context.BloodUnitHistories.AsNoTracking()
+                                     join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                     join shipping in shippingAtByRequest on unit.BloodRequestId equals (int?)shipping.RequestId
+                                     where history.ActionType == "Receive" && history.CreatedAt >= shipping.EventAt
+                                     group history by shipping.RequestId into receiveGroup
+                                     select new { RequestId = receiveGroup.Key, EventAt = receiveGroup.Min(history => history.CreatedAt) };
+            var shippingToReceive = from request in requestQuery
+                                    join shipping in shippingAtByRequest on request.Id equals shipping.RequestId
+                                    join receive in receiveAtByRequest on request.Id equals receive.RequestId
+                                    where receive.EventAt >= shipping.EventAt
+                                    select EF.Functions.DateDiffMinute(shipping.EventAt, receive.EventAt);
+            var shippingToReceiveCount = await shippingToReceive.CountAsync(cancellationToken);
+            var averageShippingToReceiveMinutes = await shippingToReceive.Select(minutes => (double?)minutes).AverageAsync(cancellationToken);
+
+            // Median / P90: ดึงเฉพาะตัวเลขนาที (+ urgency, request_type สำหรับแยกกลุ่ม) ของ cohort มาคำนวณในหน่วยความจำ
+            var segmentSources = new (string Key, string Label, IQueryable<WaitSample> Query)[]
+            {
+                ("completion", "ส่งคำขอ → เสร็จสิ้น",
+                    from request in requestQuery
+                    join completion in completedAtByRequest on request.Id equals completion.RequestId
+                    where request.Status != null && completedStatuses.Contains(request.Status)
+                       && request.CreatedAt.HasValue && completion.EventAt >= request.CreatedAt.Value
+                    select new WaitSample { Minutes = EF.Functions.DateDiffMinute(request.CreatedAt!.Value, completion.EventAt), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt }),
+                ("currentWait", "เวลารอของคำขอที่ยังดำเนินการ (ถึงเวลาประเมิน)",
+                    inProgressQuery
+                        .Where(request => request.CreatedAt.HasValue && request.CreatedAt.Value <= now)
+                        .Select(request => new WaitSample { Minutes = EF.Functions.DateDiffMinute(request.CreatedAt!.Value, now), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt })),
+                ("submitToAcknowledged", "ส่งคำขอ → รับทราบ",
+                    requestQuery
+                        .Where(request => request.CreatedAt.HasValue && request.AcknowledgedDate.HasValue && request.AcknowledgedDate.Value >= request.CreatedAt.Value)
+                        .Select(request => new WaitSample { Minutes = EF.Functions.DateDiffMinute(request.CreatedAt!.Value, request.AcknowledgedDate!.Value), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt })),
+                ("acknowledgedToFirstAllocation", "รับทราบ → จัดสรรถุงครั้งแรก",
+                    from request in requestQuery
+                    join approval in approvalAtByRequest on request.Id equals approval.RequestId
+                    where request.AcknowledgedDate.HasValue && approval.EventAt >= request.AcknowledgedDate.Value
+                    select new WaitSample { Minutes = EF.Functions.DateDiffMinute(request.AcknowledgedDate!.Value, approval.EventAt), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt }),
+                ("firstAllocationToFirstShipping", "จัดสรรถุงครั้งแรก → ส่งถุงแรก",
+                    from request in requestQuery
+                    join approval in approvalAtByRequest on request.Id equals approval.RequestId
+                    join shipping in shippingAtByRequest on request.Id equals shipping.RequestId
+                    where shipping.EventAt >= approval.EventAt
+                    select new WaitSample { Minutes = EF.Functions.DateDiffMinute(approval.EventAt, shipping.EventAt), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt }),
+                ("firstShippingToFirstReceive", "ส่งถุงแรก → รับถุงแรก",
+                    from request in requestQuery
+                    join shipping in shippingAtByRequest on request.Id equals shipping.RequestId
+                    join receive in receiveAtByRequest on request.Id equals receive.RequestId
+                    where receive.EventAt >= shipping.EventAt
+                    select new WaitSample { Minutes = EF.Functions.DateDiffMinute(shipping.EventAt, receive.EventAt), Urgency = request.Urgency, RequestType = request.RequestType, CreatedAt = request.CreatedAt })
+            };
+            var waitSegments = new List<object>();
+            var anyWaitSegmentTruncated = false;
+            foreach (var segment in segmentSources)
+            {
+                // วนตามช่วงเวลา (6 ช่วงคงที่) ไม่ใช่ตามแถวข้อมูล: แต่ละช่วงใช้ 2 query (นับทั้งหมด + ดึงค่าไม่เกิน 20,000)
+                var totalSamples = await segment.Query.CountAsync(cancellationToken);
+                var values = await segment.Query
+                    .OrderByDescending(sample => sample.CreatedAt)
+                    .Take(WaitValueLimit + 1)
+                    .Select(sample => new WaitSample { Minutes = sample.Minutes, Urgency = sample.Urgency, RequestType = sample.RequestType })
+                    .ToListAsync(cancellationToken);
+                var truncated = values.Count > WaitValueLimit;
+                if (truncated)
+                    values = values.Take(WaitValueLimit).ToList();
+                anyWaitSegmentTruncated |= truncated;
+                waitSegments.Add(new
+                {
+                    key = segment.Key,
+                    label = segment.Label,
+                    totalSamples,
+                    usedSamples = values.Count,
+                    truncated,
+                    overall = WaitStats("all", values),
+                    byUrgency = new[] { "Emergency", "Normal" }
+                        .Select(key => WaitStats(key, values.Where(value => string.Equals(value.Urgency, key, StringComparison.OrdinalIgnoreCase))))
+                        .ToList(),
+                    byRequestType = new[] { "Patient", "Stock" }
+                        .Select(key => WaitStats(key, values.Where(value => string.Equals(value.RequestType, key, StringComparison.OrdinalIgnoreCase))))
+                        .ToList()
+                });
+            }
+
+            // คำขอที่ค้างอยู่ตอนนี้: ไม่ใช้ตัวกรองวันที่/สถานะ (เพื่อไม่ให้คำขอเก่าที่ค้างหายไป) แต่ใช้ขอบเขตโรงพยาบาล
+            var pendingQuery = _context.BloodRequests.AsNoTracking()
+                .Where(request => request.Status != null && activeStatuses.Contains(request.Status));
+            if (scopedHospitalId.HasValue)
+                pendingQuery = pendingQuery.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+            var pendingTotal = await pendingQuery.CountAsync(cancellationToken);
+            var pendingBaseRows = await pendingQuery
+                .OrderBy(request => request.CreatedAt == null)
+                .ThenBy(request => request.CreatedAt)
+                .ThenBy(request => request.Id)
+                .Take(PendingRequestLimit)
+                .Select(request => new
+                {
+                    request.Id,
+                    request.RequestingHospitalId,
+                    request.CreatedAt,
+                    request.AcknowledgedDate,
+                    request.Status,
+                    request.Urgency,
+                    request.RequestType
+                })
+                .ToListAsync(cancellationToken);
+            var pendingIds = pendingBaseRows.Select(row => row.Id).ToList();
+            var pendingAcknowledged = await _context.RequestStatusLogs.AsNoTracking()
+                .Where(log => pendingIds.Contains(log.RequestId) && log.Status == "Acknowledged")
+                .GroupBy(log => log.RequestId)
+                .Select(group => new { requestId = group.Key, acknowledgedAt = group.Min(log => log.CreatedAt) })
+                .ToDictionaryAsync(row => row.requestId, row => (DateTime?)row.acknowledgedAt, cancellationToken);
+            var pendingUnitTimes = await (from history in _context.BloodUnitHistories.AsNoTracking()
+                                          join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                          where unit.BloodRequestId.HasValue && pendingIds.Contains(unit.BloodRequestId.Value)
+                                          group history by unit.BloodRequestId!.Value into unitGroup
+                                          select new
+                                          {
+                                              requestId = unitGroup.Key,
+                                              firstApprovalAt = unitGroup.Where(history => history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation").Select(history => (DateTime?)history.CreatedAt).Min(),
+                                              firstShippingAt = unitGroup.Where(history => history.ActionType == "Shipping").Select(history => (DateTime?)history.CreatedAt).Min()
+                                          })
+                .ToDictionaryAsync(row => row.requestId, cancellationToken);
+            var pendingHospitalIds = pendingBaseRows.Select(row => row.RequestingHospitalId).Distinct().ToList();
+            var pendingHospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => pendingHospitalIds.Contains(hospital.id))
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var pendingRequests = pendingBaseRows.Select(row =>
+            {
+                pendingUnitTimes.TryGetValue(row.Id, out var unitTimes);
+                var acknowledgedAt = row.AcknowledgedDate ?? pendingAcknowledged.GetValueOrDefault(row.Id);
+                var (stageKey, stageLabel, stageSince) = row.Status switch
+                {
+                    "Submitted" or "Pending" => ("awaitingAcknowledge", "รอรับเรื่อง", row.CreatedAt),
+                    "Acknowledged" => ("awaitingApproval", "รออนุมัติ", acknowledgedAt ?? row.CreatedAt),
+                    "Outstanding" => ("awaitingApproval", "รออนุมัติ (ส่วนที่ค้าง)", unitTimes?.firstApprovalAt ?? acknowledgedAt ?? row.CreatedAt),
+                    "Approved" => ("awaitingShipping", "รอส่ง", unitTimes?.firstApprovalAt ?? acknowledgedAt ?? row.CreatedAt),
+                    "Shipping" => ("awaitingReceive", "รอรับ", unitTimes?.firstShippingAt ?? unitTimes?.firstApprovalAt ?? row.CreatedAt),
+                    _ => ("other", row.Status ?? "ไม่ระบุ", row.CreatedAt)
+                };
+                return new
+                {
+                    requestId = row.Id,
+                    hospitalId = row.RequestingHospitalId,
+                    hospitalName = pendingHospitalNames.GetValueOrDefault(row.RequestingHospitalId, $"รพ. #{row.RequestingHospitalId}"),
+                    submittedAt = row.CreatedAt,
+                    status = row.Status,
+                    urgency = row.Urgency,
+                    requestType = row.RequestType,
+                    stageKey,
+                    stageLabel,
+                    stageSinceAt = stageSince,
+                    totalWaitMinutes = DurationMinutes(row.CreatedAt, now),
+                    stageWaitMinutes = DurationMinutes(stageSince, now)
+                };
+            }).ToList();
+
+            var completedDurationRows = from request in requestQuery
+                                        join completion in completedAtByRequest on request.Id equals completion.RequestId
+                                        where request.Status == "Completed" && request.CreatedAt.HasValue && completion.EventAt >= request.CreatedAt.Value
+                                        select new
+                                        {
+                                            hospitalId = request.RequestingHospitalId,
+                                            submittedDate = request.CreatedAt!.Value.Date,
+                                            minutes = EF.Functions.DateDiffMinute(request.CreatedAt.Value, completion.EventAt)
+                                        };
+            var hospitalWaitRows = await completedDurationRows
+                .GroupBy(row => row.hospitalId)
+                .Select(group => new
+                {
+                    hospitalId = group.Key,
+                    completedRequests = group.Count(),
+                    averageCompletionMinutes = group.Average(row => row.minutes)
+                })
+                .OrderByDescending(row => row.averageCompletionMinutes)
+                .Take(2000)
+                .ToListAsync(cancellationToken);
+            var hospitalIds = hospitalWaitRows.Select(row => row.hospitalId).ToList();
+            var hospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospitalIds.Contains(hospital.id))
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var averageWaitByHospital = hospitalWaitRows.Select(row => new
+            {
+                row.hospitalId,
+                hospitalName = hospitalNames.GetValueOrDefault(row.hospitalId, $"รพ. #{row.hospitalId}"),
+                row.completedRequests,
+                averageCompletionMinutes = (double?)row.averageCompletionMinutes
+            }).ToList();
+
+            var dailyWaitDays = completedDurationRows.GroupBy(row => row.submittedDate);
+            var dailyWaitTotalDays = await dailyWaitDays.CountAsync(cancellationToken);
+            var dailyWaitTrend = await dailyWaitDays
+                .Select(group => new
+                {
+                    date = group.Key,
+                    completedRequests = group.Count(),
+                    averageCompletionMinutes = group.Average(row => row.minutes)
+                })
+                .OrderBy(row => row.date)
+                .Take(366)
+                .ToListAsync(cancellationToken);
+
+            var totalPages = (int)Math.Ceiling(totalRequests / (double)safePageSize);
+            var safePage = totalPages == 0 ? 1 : Math.Min(requestedPage, totalPages);
+            var pageRows = await requestQuery
+                .OrderByDescending(request => request.CreatedAt)
+                .ThenByDescending(request => request.Id)
+                .Skip((safePage - 1) * safePageSize)
+                .Take(safePageSize)
+                .Select(request => new
+                {
+                    request.Id,
+                    request.RequestingHospitalId,
+                    request.CreatedAt,
+                    request.AcknowledgedDate,
+                    request.Status
+                })
+                .ToListAsync(cancellationToken);
+
+            var pageRequestIds = pageRows.Select(row => row.Id).ToList();
+            var pageStatusTimes = await _context.RequestStatusLogs.AsNoTracking()
+                .Where(log => pageRequestIds.Contains(log.RequestId))
+                .GroupBy(log => log.RequestId)
+                .Select(group => new
+                {
+                    requestId = group.Key,
+                    completedAt = group.Where(log => log.Status == "Completed").Select(log => (DateTime?)log.CreatedAt).Min(),
+                    acknowledgedAt = group.Where(log => log.Status == "Acknowledged").Select(log => (DateTime?)log.CreatedAt).Min(),
+                    lastStatusAt = group.Max(log => log.CreatedAt)
+                })
+                .ToDictionaryAsync(row => row.requestId, cancellationToken);
+            var pageUnitTimes = await (from history in _context.BloodUnitHistories.AsNoTracking()
+                                       join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                                       where unit.BloodRequestId.HasValue && pageRequestIds.Contains(unit.BloodRequestId.Value)
+                                       group history by unit.BloodRequestId!.Value into unitGroup
+                                       select new
+                                       {
+                                           requestId = unitGroup.Key,
+                                           firstApprovalAt = unitGroup.Where(history => history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation").Select(history => (DateTime?)history.CreatedAt).Min(),
+                                           firstShippingAt = unitGroup.Where(history => history.ActionType == "Shipping").Select(history => (DateTime?)history.CreatedAt).Min(),
+                                           lastUnitEventAt = unitGroup.Max(history => history.CreatedAt)
+                                       })
+                .ToDictionaryAsync(row => row.requestId, cancellationToken);
+            var pageHospitalIds = pageRows.Select(row => row.RequestingHospitalId).Distinct().ToList();
+            var pageHospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => pageHospitalIds.Contains(hospital.id))
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+
+            var detailRows = pageRows.Select(row =>
+            {
+                pageStatusTimes.TryGetValue(row.Id, out var statusTimes);
+                pageUnitTimes.TryGetValue(row.Id, out var unitTimes);
+                var completedAt = statusTimes?.completedAt;
+                var isCompleted = row.Status == "Completed";
+                var isInProgress = row.Status != null && activeStatuses.Contains(row.Status);
+                var completionDuration = isCompleted ? DurationMinutes(row.CreatedAt, completedAt) : null;
+                var currentWait = isInProgress ? DurationMinutes(row.CreatedAt, now) : null;
+                var lastActivityAt = statusTimes?.lastStatusAt;
+                if (unitTimes?.lastUnitEventAt is DateTime unitEventAt && (!lastActivityAt.HasValue || unitEventAt > lastActivityAt.Value))
+                    lastActivityAt = unitEventAt;
+                return new
+                {
+                    requestId = row.Id,
+                    hospitalId = row.RequestingHospitalId,
+                    hospitalName = pageHospitalNames.GetValueOrDefault(row.RequestingHospitalId, $"รพ. #{row.RequestingHospitalId}"),
+                    submittedAt = row.CreatedAt,
+                    status = row.Status,
+                    isCompleted,
+                    isInProgress,
+                    completionDurationMinutes = completionDuration,
+                    currentWaitMinutes = currentWait,
+                    lastActivityAt = lastActivityAt ?? row.CreatedAt,
+                    acknowledgedAt = row.AcknowledgedDate ?? statusTimes?.acknowledgedAt,
+                    firstAllocationAt = unitTimes?.firstApprovalAt,
+                    firstShippingAt = unitTimes?.firstShippingAt,
+                    completedAt
+                };
+            }).ToList();
+
+            var missingCompletionTimestampCount = Math.Max(0, completedCount - completedDurationCount);
+            var missingCurrentWaitTimestampCount = Math.Max(0, inProgressCount - currentWaitCount);
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate, endDate, hospitalId = scopedHospitalId, status = statusFilter, dateField = "BloodRequest.CreatedAt", endDateInclusive = true },
+                evaluatedAt = now,
+                timeBasis = "เวลาท้องถิ่นของ Server ตาม DateTime.Now ที่ใช้ใน Workflow เดิม",
+                kpi = new
+                {
+                    totalRequests,
+                    averageCompletedWaitMinutes = averageCompletedMinutes,
+                    maximumCurrentWaitMinutes = maximumCurrentWaitMinutes,
+                    completedRequests = completedCount,
+                    inProgressRequests = inProgressCount,
+                    completedWithValidDuration = completedDurationCount,
+                    inProgressWithValidWait = currentWaitCount,
+                    completedMissingOrInvalidTimestamp = missingCompletionTimestampCount,
+                    inProgressMissingOrFutureCreatedAt = missingCurrentWaitTimestampCount,
+                    missingCreatedAt = missingCreatedAtCount,
+                    averageSubmitToAcknowledgedMinutes = await submitToAcknowledge.Select(minutes => (double?)minutes).AverageAsync(cancellationToken),
+                    submitToAcknowledgedSamples = submitToAcknowledgeCount,
+                    averageAcknowledgedToFirstAllocationMinutes = averageAcknowledgeToAllocationMinutes,
+                    acknowledgedToFirstAllocationSamples = acknowledgeToAllocationCount,
+                    averageFirstAllocationToFirstShippingMinutes = averageAllocationToShippingMinutes,
+                    firstAllocationToFirstShippingSamples = allocationToShippingCount,
+                    averageFirstShippingToFirstReceiveMinutes = averageShippingToReceiveMinutes,
+                    firstShippingToFirstReceiveSamples = shippingToReceiveCount
+                },
+                waitTimeStats = new
+                {
+                    valueLimit = WaitValueLimit,
+                    minimumSample = WaitMinimumSample,
+                    percentileMethod = "P90 แบบ nearest-rank: เรียงค่าแล้วใช้ลำดับที่ ceil(0.9 × n); มัธยฐานกรณี n คู่ใช้ค่าเฉลี่ยของสองค่ากลาง",
+                    anyTruncated = anyWaitSegmentTruncated,
+                    segments = waitSegments
+                },
+                pendingRequests,
+                pendingRequestsTotal = pendingTotal,
+                pendingRequestsLimit = PendingRequestLimit,
+                pendingRequestsTruncated = pendingTotal > PendingRequestLimit,
+                averageWaitByHospital,
+                dailyWaitTrend,
+                dailyWaitTrendTotalDays = dailyWaitTotalDays,
+                dailyWaitTrendTruncated = dailyWaitTotalDays > 366,
+                requests = detailRows,
+                pagination = new { page = safePage, pageSize = safePageSize, totalRequests, totalPages },
+                limitations = new[]
+                {
+                    "เวลาสำเร็จใช้ RequestStatusLog ที่มี Status=Completed; รายการ Completed ที่ไม่มี Log หรือเวลาติดลบไม่ถูกรวมใน Average",
+                    "เวลาอนุมัติใช้เวลาแรกของ BloodUnitHistory ApproveAllocation/ApproveOutstandingAllocation ที่ยังเชื่อม BloodRequestId ได้ จึงแทนเวลาอนุมัติระดับคำขอได้เฉพาะกรณีมีการจัดสรรถุง",
+                    "เวลาจัดส่งใช้เวลาแรกของ BloodUnitHistory ActionType=Shipping; เป็นเวลาเริ่มส่งถุงแรก ไม่ใช่เวลาส่งครบทั้งคำขอ",
+                    "คำขอที่ยกเลิก ปฏิเสธ หมดอายุ หรือสถานะสิ้นสุดอื่นยังอยู่ในจำนวนคำขอตามตัวกรอง แต่ไม่นำไปคำนวณ Completion Wait; รายการที่กำลังดำเนินการใช้เวลา ณ evaluatedAt",
+                    "การกรองวันที่ใช้วันสร้างคำขอ; Event ของคำขอใน cohort อาจเกิดหลัง endDate และยังใช้คำนวณระยะเวลาตลอดวงจร",
+                    "วันที่และเวลาถูกเก็บ/สร้างด้วย DateTime.Now ใน Workflow เดิม จึงรายงานตามเวลาท้องถิ่นของ Server ไม่แปลงเป็น UTC",
+                    "ไม่มีการแสดงชื่อหรือเลขประจำตัวผู้ป่วย",
+                    "มัธยฐานและ P90 คำนวณจากค่านาทีของ cohort ไม่เกิน 20,000 ค่าต่อช่วง (คำขอใหม่สุดก่อน) ถ้าเกินจะแจ้งว่าถูกตัด; P90 ใช้วิธี nearest-rank",
+                    "ช่วง ส่ง → รับ ใช้ Shipping แรกของคำขอ ถึง Receive แรกของคำขอที่เกิดตั้งแต่ Shipping แรก จาก BloodUnitHistory (Receive ที่ HUB ก่อนส่งออกไม่นับ)",
+                    "กลุ่มที่มีตัวอย่างน้อยกว่า 5 รายการแสดงว่า \"ข้อมูลน้อย\" ค่าสถิติอาจคลาดเคลื่อนสูง",
+                    "ตารางคำขอที่ค้างอยู่ตอนนี้ไม่ใช้ตัวกรองวันที่และสถานะ (แสดงทุกคำขอที่ยังดำเนินการในขอบเขตโรงพยาบาล) เรียงจากรอนานสุด แสดงไม่เกิน 200 รายการ; สถานะ Outstanding ถือเป็นขั้นรออนุมัติส่วนที่ค้าง"
+                }
+            });
+        }
+
+        private const int WaitValueLimit = 20000;
+        private const int WaitMinimumSample = 5;
+        private const int PendingRequestLimit = 200;
+
+        private sealed class WaitSample
+        {
+            public int Minutes { get; set; }
+            public string? Urgency { get; set; }
+            public string? RequestType { get; set; }
+            public DateTime? CreatedAt { get; set; }
+        }
+
+        private static object WaitStats(string key, IEnumerable<WaitSample> samples)
+        {
+            var sorted = samples.Select(sample => sample.Minutes).OrderBy(minutes => minutes).ToList();
+            var n = sorted.Count;
+            double? median = null;
+            int? p90 = null;
+            if (n > 0)
+            {
+                median = n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0;
+                p90 = sorted[Math.Max(0, (int)Math.Ceiling(0.9 * n) - 1)];
+            }
+            return new
+            {
+                key,
+                samples = n,
+                lowSample = n < WaitMinimumSample,
+                medianMinutes = median,
+                p90Minutes = p90,
+                averageMinutes = n > 0 ? Math.Round(sorted.Average(), 1) : (double?)null
+            };
+        }
+
+        private static long? DurationMinutes(DateTime? start, DateTime? end)
+        {
+            if (!start.HasValue || !end.HasValue || end.Value < start.Value)
+                return null;
+            return (long)Math.Floor((end.Value - start.Value).TotalMinutes);
+        }
+
+        [HttpGet("bag-journey/search")]
+        public async Task<IActionResult> SearchBagJourney(
+            [FromQuery] string? barcode,
+            [FromQuery] string? bloodGroup,
+            [FromQuery] string? productCode,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? status,
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันที่เริ่มต้นต้องไม่อยู่หลังวันที่สิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var query = _context.BloodUnits.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                query = query.Where(unit => unit.HospitalId == scopedHospitalId.Value);
+
+            var normalizedBarcode = barcode?.Trim();
+            if (!string.IsNullOrWhiteSpace(normalizedBarcode))
+                query = query.Where(unit => unit.BagNumber == normalizedBarcode);
+            if (!string.IsNullOrWhiteSpace(bloodGroup))
+                query = query.Where(unit => unit.BloodType == bloodGroup.Trim());
+            if (!string.IsNullOrWhiteSpace(productCode))
+                query = query.Where(unit => unit.ProductCode == productCode.Trim());
+            if (!string.IsNullOrWhiteSpace(status))
+                query = query.Where(unit => unit.Status == status.Trim());
+            if (isHubAdmin && scopedHospitalId.HasValue)
+                query = query.Where(unit => unit.HospitalId == scopedHospitalId.Value);
+
+            var eventQuery = _context.BloodUnitHistories.AsNoTracking();
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                eventQuery = eventQuery.Where(history => history.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                eventQuery = eventQuery.Where(history => history.CreatedAt < endExclusive);
+            }
+            if (startDate.HasValue || endDate.HasValue)
+            {
+                query = query.Where(unit => eventQuery.Any(history => history.BloodUnitId == unit.Id));
+            }
+
+            const int maxResults = 200;
+            var safeLimit = Math.Clamp(limit ?? 50, 1, maxResults);
+            var units = await query
+                .OrderByDescending(unit => unit.Id)
+                .Take(safeLimit + 1)
+                .Select(unit => new
+                {
+                    unit.Id,
+                    unit.BagNumber,
+                    bloodGroup = unit.BloodType,
+                    unit.ProductCode,
+                    unit.ExpiryDate,
+                    currentStatus = unit.Status,
+                    currentHospitalId = unit.HospitalId
+                })
+                .ToListAsync(cancellationToken);
+            var isTruncated = units.Count > safeLimit;
+            if (isTruncated)
+                units.RemoveAt(units.Count - 1);
+
+            var unitIds = units.Select(unit => unit.Id).ToArray();
+            var historyByUnit = unitIds.Length == 0
+                ? new Dictionary<int, BagHistorySummary>()
+                : await _context.BloodUnitHistories.AsNoTracking()
+                    .Where(history => unitIds.Contains(history.BloodUnitId))
+                    .GroupBy(history => history.BloodUnitId)
+                    .Select(group => new BagHistorySummary(
+                        group.Key,
+                        group.Count(),
+                        group.Max(history => (DateTime?)history.CreatedAt)))
+                    .ToDictionaryAsync(summary => summary.BloodUnitId, cancellationToken);
+
+            var hospitalIds = units.Select(unit => unit.currentHospitalId).Distinct().ToArray();
+            var hospitalNames = hospitalIds.Length == 0
+                ? new Dictionary<int, string>()
+                : await _context.Hospitals.AsNoTracking()
+                    .Where(hospital => hospitalIds.Contains(hospital.id))
+                    .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var productCodes = units.Where(unit => unit.ProductCode != null)
+                .Select(unit => unit.ProductCode!).Distinct().ToArray();
+            var productNames = productCodes.Length == 0
+                ? new Dictionary<string, string>()
+                : await _context.BloodProducts.AsNoTracking()
+                    .Where(product => productCodes.Contains(product.ProductCode))
+                    .ToDictionaryAsync(product => product.ProductCode, product => product.ProductName, cancellationToken);
+
+            var results = units.Select(unit => new
+            {
+                bloodUnitId = unit.Id,
+                unit.BagNumber,
+                unit.bloodGroup,
+                unit.ProductCode,
+                productName = unit.ProductCode != null && productNames.TryGetValue(unit.ProductCode, out var productName) ? productName : null,
+                unit.ExpiryDate,
+                unit.currentStatus,
+                unit.currentHospitalId,
+                currentHospitalName = hospitalNames.GetValueOrDefault(unit.currentHospitalId),
+                historyCount = historyByUnit.GetValueOrDefault(unit.Id)?.Count ?? 0,
+                lastHistoryAt = historyByUnit.GetValueOrDefault(unit.Id)?.LastHistoryAt
+            }).ToList();
+
+            return Ok(new { success = true, items = results, isTruncated, limit = safeLimit,
+                limitations = new[] { "วันที่กรองค้นหาจาก BloodUnitHistory.CreatedAt; ข้อมูลสรุปสถานะและโรงพยาบาลเป็นค่าปัจจุบัน", "ขอบเขตผู้ใช้โรงพยาบาลจำกัดด้วย BloodUnit.HospitalId ตาม hospital_id ใน Claims" } });
+        }
+
+        [HttpGet("bag-journey/{bloodUnitId:int}")]
+        public async Task<IActionResult> GetBagJourney(int bloodUnitId, CancellationToken cancellationToken)
+        {
+            var unitQuery = _context.BloodUnits.AsNoTracking().Where(unit => unit.Id == bloodUnitId);
+            if (!User.IsInRole("HUB_ADMIN"))
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                unitQuery = unitQuery.Where(unit => unit.HospitalId == currentHospitalId);
+            }
+
+            var unit = await unitQuery.Select(row => new
+            {
+                bloodUnitId = row.Id,
+                row.BagNumber,
+                bloodGroup = row.BloodType,
+                row.ProductCode,
+                row.ExpiryDate,
+                currentStatus = row.Status,
+                currentHospitalId = row.HospitalId
+            }).SingleOrDefaultAsync(cancellationToken);
+            if (unit == null)
+                return NotFound(new { success = false, message = "ไม่พบถุงเลือดในขอบเขตที่ผู้ใช้เข้าถึงได้" });
+
+            var history = await _context.BloodUnitHistories.AsNoTracking()
+                .Where(row => row.BloodUnitId == bloodUnitId)
+                .OrderByDescending(row => row.CreatedAt)
+                .ThenByDescending(row => row.Id)
+                .Select(row => new
+                {
+                    row.Id,
+                    row.CreatedAt,
+                    row.ActionType,
+                    previousStatus = row.OldStatus,
+                    newStatus = row.NewStatus,
+                    hospitalId = row.LocationId,
+                    row.UserId,
+                    remarks = row.ActionType == "Transfuse" ? null : row.Remarks
+                })
+                .Take(2001)
+                .ToListAsync(cancellationToken);
+            var historyTruncated = history.Count > 2000;
+            if (historyTruncated)
+                history.RemoveAt(history.Count - 1);
+            history.Reverse();
+
+            var locationIds = history.Select(row => row.hospitalId).Append(unit.currentHospitalId).Distinct().ToArray();
+            var locationNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => locationIds.Contains(hospital.id))
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            var userIds = history.Where(row => row.UserId.HasValue).Select(row => row.UserId!.Value).Distinct().ToArray();
+            var actorNames = userIds.Length == 0
+                ? new Dictionary<int, string>()
+                : await _context.Users.AsNoTracking()
+                    .Where(user => userIds.Contains(user.Id))
+                    .ToDictionaryAsync(user => user.Id, user => (user.FirstName + " " + user.LastName).Trim(), cancellationToken);
+            var productName = unit.ProductCode == null ? null : await _context.BloodProducts.AsNoTracking()
+                .Where(product => product.ProductCode == unit.ProductCode)
+                .Select(product => product.ProductName)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            return Ok(new
+            {
+                success = true,
+                bloodUnit = new
+                {
+                    unit.bloodUnitId,
+                    unit.BagNumber,
+                    unit.bloodGroup,
+                    unit.ProductCode,
+                    productName,
+                    collectionDate = (DateTime?)null,
+                    unit.ExpiryDate,
+                    unit.currentStatus,
+                    unit.currentHospitalId,
+                    currentHospitalName = locationNames.GetValueOrDefault(unit.currentHospitalId),
+                    lastUpdated = history.LastOrDefault()?.CreatedAt
+                },
+                timeline = history.Select(row => new
+                {
+                    row.Id,
+                    row.CreatedAt,
+                    row.ActionType,
+                    row.previousStatus,
+                    row.newStatus,
+                    row.hospitalId,
+                    hospitalName = locationNames.GetValueOrDefault(row.hospitalId),
+                    actorName = row.UserId.HasValue ? actorNames.GetValueOrDefault(row.UserId.Value) : null,
+                    row.remarks
+                }),
+                historyTruncated,
+                limitations = new[] { "Timeline แสดงเฉพาะ BloodUnitHistory ที่บันทึกจริง เรียงตาม CreatedAt และ Id", "ไม่พบวันที่เก็บเลือดใน BloodUnit Model จึงไม่แสดง Collection Date", "ไม่แสดง PatientId และซ่อนหมายเหตุของ Transfuse เพราะ Workflow เดิมบันทึก HN และชื่อผู้ป่วยในช่อง Remarks", "Last Updated หมายถึงเวลาของประวัติล่าสุดที่มี ไม่ใช่เวลาแก้ไข BloodUnit" }
+            });
+        }
+
+        [HttpGet("hospital-issue-summary")]
+        public async Task<IActionResult> GetHospitalIssueSummary(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันที่เริ่มต้นต้องไม่อยู่หลังวันที่สิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int scopedHospitalId;
+            if (isHubAdmin)
+            {
+                if (!hospitalId.HasValue || hospitalId.Value <= 0)
+                    return BadRequest(new { success = false, message = "กรุณาเลือกโรงพยาบาลปลายทาง" });
+                scopedHospitalId = hospitalId.Value;
+            }
+            else
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out scopedHospitalId) || scopedHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+            }
+
+            var destinationHospital = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospital.id == scopedHospitalId)
+                .Select(hospital => new { hospital.id, hospital.name, hospital.type })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (destinationHospital == null || destinationHospital.type == "HUB")
+                return BadRequest(new { success = false, message = "โรงพยาบาลปลายทางไม่ถูกต้อง" });
+
+            var issuerHospital = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospital.type == "HUB")
+                .OrderBy(hospital => hospital.id)
+                .Select(hospital => new { hospital.id, hospital.name })
+                .FirstOrDefaultAsync(cancellationToken);
+            if (issuerHospital == null)
+                return StatusCode(StatusCodes.Status500InternalServerError, new { success = false, message = "ไม่พบโรงพยาบาลศูนย์" });
+
+            var start = startDate?.Date;
+            var endExclusive = endDate?.Date.AddDays(1);
+            var histories = _context.BloodUnitHistories.AsNoTracking();
+            var candidates =
+                from unit in _context.BloodUnits.AsNoTracking()
+                // เวลาอนุมัติจ่ายครั้งแรกของถุง: Receive ที่ HUB จาก add-batch (ก่อนอนุมัติ) จะไม่ถูกนับเป็นการรับของ รพ.ปลายทาง
+                let firstApprovalAt = histories.Where(history => history.BloodUnitId == unit.Id
+                        && (history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation"))
+                    .Min(history => (DateTime?)history.CreatedAt)
+                let receive = histories.Where(history => history.BloodUnitId == unit.Id && history.ActionType == "Receive"
+                        && history.CreatedAt >= firstApprovalAt)
+                    .OrderBy(history => history.CreatedAt).ThenBy(history => history.Id)
+                    .Select(history => new { history.CreatedAt, history.LocationId }).FirstOrDefault()
+                let shipping = histories.Where(history => history.BloodUnitId == unit.Id && history.ActionType == "Shipping"
+                        && history.CreatedAt >= firstApprovalAt)
+                    .OrderBy(history => history.CreatedAt).ThenBy(history => history.Id)
+                    .Select(history => new { history.CreatedAt, history.LocationId }).FirstOrDefault()
+                let latestAction = histories.Where(history => history.BloodUnitId == unit.Id)
+                    .OrderByDescending(history => history.CreatedAt).ThenByDescending(history => history.Id)
+                    .Select(history => history.ActionType).FirstOrDefault()
+                where histories.Any(history => history.BloodUnitId == unit.Id
+                    && (history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation"))
+                    && latestAction != "CancelExpiredReturn"
+                select new { Unit = unit, Receive = receive, Shipping = shipping };
+
+            var eligible =
+                from candidate in candidates
+                join request in _context.BloodRequests.AsNoTracking()
+                    on candidate.Unit.BloodRequestId equals (int?)request.Id into requestGroup
+                from request in requestGroup.DefaultIfEmpty()
+                where (request == null || request.Status == null
+                    || (request.Status != "Cancelled" && request.Status != "Rejected"))
+                    && ((candidate.Receive != null
+                            && (!start.HasValue || candidate.Receive.CreatedAt >= start.Value)
+                            && (!endExclusive.HasValue || candidate.Receive.CreatedAt < endExclusive.Value)
+                            && candidate.Receive.LocationId == scopedHospitalId)
+                        || (candidate.Receive == null && candidate.Shipping != null
+                            && (!start.HasValue || candidate.Shipping.CreatedAt >= start.Value)
+                            && (!endExclusive.HasValue || candidate.Shipping.CreatedAt < endExclusive.Value)
+                            && candidate.Shipping.LocationId == scopedHospitalId))
+                select new
+                {
+                    candidate.Unit,
+                    candidate.Receive,
+                    candidate.Shipping,
+                    IsReceived = candidate.Receive != null
+                };
+
+            var reportQuery =
+                from row in eligible
+                join product in _context.BloodProducts.AsNoTracking()
+                    on row.Unit.ProductCode equals product.ProductCode into productGroup
+                from product in productGroup.DefaultIfEmpty()
+                select new
+                {
+                    bloodUnitId = row.Unit.Id,
+                    requestNumber = row.Unit.BloodRequestId,
+                    bagNumber = row.Unit.BagNumber,
+                    productCode = row.Unit.ProductCode,
+                    productName = product == null ? null : product.ProductName,
+                    bloodType = row.Unit.BloodType,
+                    expiryDate = row.Unit.ExpiryDate,
+                    shippingDate = row.Shipping == null ? (DateTime?)null : row.Shipping.CreatedAt,
+                    receivedDate = row.Receive == null ? (DateTime?)null : row.Receive.CreatedAt,
+                    groupFlag = row.IsReceived ? "received" : "sent-not-received"
+                };
+
+            var matchedCount = await reportQuery.CountAsync(cancellationToken);
+            var safeLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var productTotals = await reportQuery
+                .GroupBy(row => new { row.groupFlag, row.productCode, row.productName, row.bloodType })
+                .Select(group => new
+                {
+                    groupFlag = group.Key.groupFlag,
+                    productCode = group.Key.productCode,
+                    productName = group.Key.productName,
+                    bloodType = group.Key.bloodType,
+                    count = group.Count()
+                })
+                .OrderBy(row => row.groupFlag).ThenBy(row => row.productName).ThenBy(row => row.bloodType)
+                .ToListAsync(cancellationToken);
+            var receivedTotal = await reportQuery.CountAsync(row => row.groupFlag == "received", cancellationToken);
+            var sentNotReceivedTotal = matchedCount - receivedTotal;
+            var rows = await reportQuery.OrderBy(row => row.bagNumber).ThenBy(row => row.bloodUnitId)
+                .Take(safeLimit).ToListAsync(cancellationToken);
+            var totals = new
+            {
+                received = new { total = receivedTotal, byProductAndBloodType = productTotals.Where(row => row.groupFlag == "received") },
+                sentNotReceived = new { total = sentNotReceivedTotal, byProductAndBloodType = productTotals.Where(row => row.groupFlag == "sent-not-received") },
+                grandTotal = matchedCount
+            };
+
+            return Ok(new
+            {
+                success = true,
+                issuerHospitalName = issuerHospital.name,
+                hospitalId = destinationHospital.id,
+                hospitalName = destinationHospital.name,
+                startDate = start,
+                endDate = endDate?.Date,
+                evaluatedAt = DateTime.Now,
+                items = rows,
+                totals,
+                totalMatched = matchedCount,
+                isTruncated = matchedCount > safeLimit,
+                limit = safeLimit,
+                limitations = new[]
+                {
+                    "ยอดสรุปคำนวณจากรายการทั้งหมดในฐานข้อมูล ส่วนรายละเอียดแสดงได้ไม่เกิน 2,000 ถุง",
+                    "กลุ่มรับแล้วนับจาก Receive รายการแรกที่เกิดตั้งแต่เวลาอนุมัติจ่ายครั้งแรกของถุง (ApproveAllocation/ApproveOutstandingAllocation); กลุ่มส่งแล้วไม่พบรับนับถุงที่มี Shipping ตั้งแต่เวลาอนุมัติแรก แต่ยังไม่มี Receive ตั้งแต่เวลานั้น (Receive ที่ HUB ก่อนอนุมัติไม่นับ)",
+                    "ปลายทางอ้างอิง LocationId จากประวัติ Receive หรือ Shipping ไม่ใช่ BloodUnit.HospitalId"
+                }
+            });
+        }
+        [HttpGet("rational-use")]
+        public async Task<IActionResult> GetRationalUseReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? productCode,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var productFilter = string.IsNullOrWhiteSpace(productCode) ? null : productCode.Trim().ToUpperInvariant();
+
+            // Cohort: คำขอที่ไม่ถูกปฏิเสธ/ยกเลิก กรองวันที่ด้วย bloodrequests.created_at ใน SQL
+            var cohort = _context.BloodRequests.AsNoTracking()
+                .Where(request => request.Status == null || (request.Status != "Rejected" && request.Status != "Cancelled"));
+            if (scopedHospitalId.HasValue)
+                cohort = cohort.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                cohort = cohort.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                cohort = cohort.Where(request => request.CreatedAt < endExclusive);
+            }
+
+            // ส่วนที่ 1: สัดส่วน Stock / Patient (ใช้ตัวกรองผลิตภัณฑ์)
+            var typeQuery = productFilter == null
+                ? cohort
+                : cohort.Where(request => request.productCode != null && request.productCode.Trim() == productFilter);
+            var typeRows = await typeQuery
+                .GroupBy(request => new { request.RequestingHospitalId, request.RequestType })
+                .Select(group => new RequestTypeMixRow(group.Key.RequestingHospitalId, group.Key.RequestType, group.Count(), group.Sum(request => request.Amount)))
+                .ToListAsync(cancellationToken);
+
+            // ส่วนที่ 2: Hb ก่อนขอ PRC (Patient + product_code = PRC เสมอ ไม่ใช้ตัวกรองผลิตภัณฑ์)
+            var patientCohort = cohort.Where(request => request.RequestType == "Patient");
+            var hbRows = await patientCohort
+                .Where(request => request.productCode != null && request.productCode.Trim() == "PRC")
+                .Select(request => new
+                {
+                    hospitalId = request.RequestingHospitalId,
+                    urgency = request.Urgency,
+                    bucket = request.HbLevel == null ? "missing"
+                        : request.HbLevel < 1m || request.HbLevel > 25m ? "outOfRange"
+                        : request.HbLevel < 7m ? "lt7"
+                        : request.HbLevel < 8m ? "7to7.9"
+                        : request.HbLevel < 10m ? "8to9.9"
+                        : "gte10"
+                })
+                .GroupBy(row => new { row.hospitalId, row.urgency, row.bucket })
+                .Select(group => new HbBucketRow(group.Key.hospitalId, group.Key.urgency, group.Key.bucket, group.Count()))
+                .ToListAsync(cancellationToken);
+            var patientRequestsWithoutProduct = await patientCohort
+                .CountAsync(request => request.productCode == null || request.productCode.Trim() == "", cancellationToken);
+
+            var hospitalIds = typeRows.Select(row => row.HospitalId).Concat(hbRows.Select(row => row.HospitalId)).Distinct().ToList();
+            var hospitalInfo = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospitalIds.Contains(hospital.id))
+                .Select(hospital => new { hospital.id, hospital.name, hospital.type })
+                .ToDictionaryAsync(hospital => hospital.id, cancellationToken);
+            string HospitalName(int id) => hospitalInfo.TryGetValue(id, out var info) ? info.name : $"รพ. #{id}";
+            string? HospitalType(int id) => hospitalInfo.TryGetValue(id, out var info) ? info.type : null;
+
+            object BuildMix(IEnumerable<RequestTypeMixRow> source)
+            {
+                var rows = source.ToList();
+                int Requests(string type) => rows.Where(row => string.Equals(row.RequestType, type, StringComparison.OrdinalIgnoreCase)).Sum(row => row.Requests);
+                int Bags(string type) => rows.Where(row => string.Equals(row.RequestType, type, StringComparison.OrdinalIgnoreCase)).Sum(row => row.Bags);
+                var totalRequests = rows.Sum(row => row.Requests);
+                var totalBags = rows.Sum(row => row.Bags);
+                var patientRequests = Requests("Patient");
+                var stockRequests = Requests("Stock");
+                var patientBags = Bags("Patient");
+                var stockBags = Bags("Stock");
+                return new
+                {
+                    totalRequests,
+                    totalBags,
+                    patientRequests,
+                    patientBags,
+                    stockRequests,
+                    stockBags,
+                    otherRequests = totalRequests - patientRequests - stockRequests,
+                    otherBags = totalBags - patientBags - stockBags,
+                    patientRequestPercent = Percent(patientRequests, totalRequests),
+                    stockRequestPercent = Percent(stockRequests, totalRequests),
+                    patientBagPercent = Percent(patientBags, totalBags),
+                    stockBagPercent = Percent(stockBags, totalBags)
+                };
+            }
+
+            var requestTypeByHospital = typeRows
+                .GroupBy(row => row.HospitalId)
+                .Select(group => new { hospitalId = group.Key, hospitalName = HospitalName(group.Key), hospitalType = HospitalType(group.Key), mix = BuildMix(group) })
+                .OrderBy(row => row.hospitalName)
+                .ToList();
+
+            var bucketKeys = new[] { "lt7", "7to7.9", "8to9.9", "gte10", "missing", "outOfRange" };
+            object BuildHbGroup(string key, string label, IEnumerable<HbBucketRow> source)
+            {
+                var rows = source.ToList();
+                var n = rows.Sum(row => row.Count);
+                return new
+                {
+                    key,
+                    label,
+                    n,
+                    lowSample = n < RationalUseMinimumSample,
+                    buckets = bucketKeys.Select(bucket =>
+                    {
+                        var count = rows.Where(row => row.Bucket == bucket).Sum(row => row.Count);
+                        return new { key = bucket, count, percent = Percent(count, n) };
+                    }).ToList()
+                };
+            }
+
+            string UrgencyKey(string? urgency) => string.Equals(urgency, "Emergency", StringComparison.OrdinalIgnoreCase) ? "Emergency"
+                : string.Equals(urgency, "Normal", StringComparison.OrdinalIgnoreCase) ? "Normal" : "Unknown";
+            var urgencyLabels = new Dictionary<string, string> { ["Emergency"] = "ฉุกเฉิน (Emergency)", ["Normal"] = "ปกติ (Normal)", ["Unknown"] = "ไม่ระบุความเร่งด่วน" };
+            var hbByUrgency = hbRows
+                .GroupBy(row => UrgencyKey(row.Urgency))
+                .OrderBy(group => group.Key == "Emergency" ? 0 : group.Key == "Normal" ? 1 : 2)
+                .Select(group => BuildHbGroup(group.Key, urgencyLabels[group.Key], group))
+                .ToList();
+            var hbByHospital = hbRows
+                .GroupBy(row => row.HospitalId)
+                .Select(group => new { hospitalId = group.Key, hospitalName = HospitalName(group.Key), hospitalType = HospitalType(group.Key), distribution = BuildHbGroup($"hospital-{group.Key}", HospitalName(group.Key), group) })
+                .OrderBy(row => row.hospitalName)
+                .ToList();
+
+            var productOptions = await _context.BloodProducts.AsNoTracking()
+                .OrderBy(product => product.ProductCode)
+                .Select(product => new { productCode = product.ProductCode, productName = product.ProductName })
+                .ToListAsync(cancellationToken);
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate = startDate?.Date, endDate = endDate?.Date, hospitalId = scopedHospitalId, productCode = productFilter, dateField = "bloodrequests.created_at", endDateInclusive = true, excludedStatuses = new[] { "Rejected", "Cancelled" } },
+                evaluatedAt = DateTime.Now,
+                requestTypeMix = new
+                {
+                    productFilterApplied = productFilter != null,
+                    network = BuildMix(typeRows),
+                    byHospital = requestTypeByHospital
+                },
+                hbDistribution = new
+                {
+                    productCode = "PRC",
+                    requestType = "Patient",
+                    usesProductFilter = false,
+                    minimumSample = RationalUseMinimumSample,
+                    buckets = new[]
+                    {
+                        new { key = "lt7", label = "น้อยกว่า 7 g/dL" },
+                        new { key = "7to7.9", label = "7.0–7.9 g/dL" },
+                        new { key = "8to9.9", label = "8.0–9.9 g/dL" },
+                        new { key = "gte10", label = "ตั้งแต่ 10 g/dL ขึ้นไป" },
+                        new { key = "missing", label = "ไม่ได้ระบุ Hb" },
+                        new { key = "outOfRange", label = "ค่านอกช่วงที่เป็นไปได้" }
+                    },
+                    overall = BuildHbGroup("all", "ทั้งหมด", hbRows),
+                    byUrgency = hbByUrgency,
+                    byHospital = hbByHospital,
+                    patientRequestsWithoutProduct
+                },
+                productOptions,
+                limitations = new[]
+                {
+                    "ระบบไม่มีข้อมูล crossmatch จึงคำนวณ C/T ratio ไม่ได้",
+                    "Hb เป็นค่าที่กรอกตอนขอเลือด อาจไม่ใช่ค่าล่าสุดก่อนให้เลือด",
+                    "ยังวัด \"ร้อยละการให้เลือดตามแนวปฏิบัติ\" ไม่ได้ เพราะระบบไม่มีการบันทึกข้อบ่งชี้ตามแนวปฏิบัติ",
+                    "ค่า Hb ที่น้อยกว่า 1 หรือมากกว่า 25 g/dL ถูกแยกเป็น \"ค่านอกช่วงที่เป็นไปได้\" เพราะน่าจะเป็นการกรอกผิด และไม่นำไปรวมในช่วง Hb อื่น",
+                    "ส่วน Hb นับเฉพาะคำขอ Patient ที่ product_code = PRC; คำขอ Patient ที่ไม่ระบุผลิตภัณฑ์ไม่ถูกนับเป็น PRC",
+                    "นับเฉพาะคำขอที่สถานะไม่ใช่ Rejected หรือ Cancelled และกรองวันที่ด้วยวันสร้างคำขอ (bloodrequests.created_at)"
+                }
+            });
+        }
+
+        [HttpGet("issued-unused")]
+        public async Task<IActionResult> GetIssuedUnusedReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? productCode,
+            [FromQuery] string? bloodType,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var productFilter = string.IsNullOrWhiteSpace(productCode) ? null : productCode.Trim().ToUpperInvariant();
+            var bloodTypeFilter = string.IsNullOrWhiteSpace(bloodType) ? null : bloodType.Trim().ToUpperInvariant();
+            var safeLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var today = DateTime.Today;
+            var start = startDate?.Date;
+            var endExclusive = endDate?.Date.AddDays(1);
+            var hubHospitalIds = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospital.type == "HUB")
+                .Select(hospital => hospital.id)
+                .ToListAsync(cancellationToken);
+
+            // ตัวหาร: ถุงที่มีการอนุมัติจ่าย และมี Receive แรกที่ CreatedAt >= เวลาอนุมัติแรก ที่ รพ. ซึ่งไม่ใช่ HUB
+            var histories = _context.BloodUnitHistories.AsNoTracking();
+            var candidates =
+                from unit in _context.BloodUnits.AsNoTracking()
+                let firstApprovalAt = histories.Where(history => history.BloodUnitId == unit.Id
+                        && (history.ActionType == "ApproveAllocation" || history.ActionType == "ApproveOutstandingAllocation"))
+                    .Min(history => (DateTime?)history.CreatedAt)
+                let receive = histories.Where(history => history.BloodUnitId == unit.Id && history.ActionType == "Receive"
+                        && history.CreatedAt >= firstApprovalAt)
+                    .OrderBy(history => history.CreatedAt).ThenBy(history => history.Id)
+                    .Select(history => new { history.CreatedAt, history.LocationId }).FirstOrDefault()
+                let latestAction = histories.Where(history => history.BloodUnitId == unit.Id)
+                    .OrderByDescending(history => history.CreatedAt).ThenByDescending(history => history.Id)
+                    .Select(history => history.ActionType).FirstOrDefault()
+                let hasTransfuse = histories.Any(history => history.BloodUnitId == unit.Id && history.ActionType == "Transfuse")
+                where firstApprovalAt != null && receive != null && latestAction != "CancelExpiredReturn"
+                select new { Unit = unit, FirstApprovalAt = firstApprovalAt, Receive = receive, HasTransfuse = hasTransfuse };
+
+            candidates = candidates.Where(candidate => !hubHospitalIds.Contains(candidate.Receive!.LocationId));
+            if (scopedHospitalId.HasValue)
+                candidates = candidates.Where(candidate => candidate.Receive!.LocationId == scopedHospitalId.Value);
+            if (start.HasValue)
+                candidates = candidates.Where(candidate => candidate.Receive!.CreatedAt >= start.Value);
+            if (endExclusive.HasValue)
+                candidates = candidates.Where(candidate => candidate.Receive!.CreatedAt < endExclusive.Value);
+            if (productFilter != null)
+                candidates = candidates.Where(candidate => candidate.Unit.ProductCode != null && candidate.Unit.ProductCode.Trim() == productFilter);
+            if (bloodTypeFilter != null)
+                candidates = candidates.Where(candidate => candidate.Unit.BloodType.Trim() == bloodTypeFilter);
+
+            // จัดเข้าสถานะเดียวตามลำดับ: ให้ผู้ป่วยแล้ว > (สถานะ Available) เลยวันหมดอายุ / ยังอยู่ในอายุ > สถานะอื่น
+            var reportQuery =
+                from candidate in candidates
+                join product in _context.BloodProducts.AsNoTracking()
+                    on candidate.Unit.ProductCode equals product.ProductCode into productGroup
+                from product in productGroup.DefaultIfEmpty()
+                select new
+                {
+                    bloodUnitId = candidate.Unit.Id,
+                    bagNumber = candidate.Unit.BagNumber,
+                    productCode = candidate.Unit.ProductCode,
+                    productName = product == null ? null : product.ProductName,
+                    bloodType = candidate.Unit.BloodType,
+                    status = candidate.Unit.Status,
+                    expiryDate = candidate.Unit.ExpiryDate,
+                    hospitalId = candidate.Receive!.LocationId,
+                    receivedAt = candidate.Receive.CreatedAt,
+                    category = candidate.HasTransfuse ? "transfused"
+                        : candidate.Unit.Status != "Available" ? "other"
+                        : candidate.Unit.ExpiryDate < today ? "expiredUnused"
+                        : "inDateUnused",
+                    isEstimatedExpiry = candidate.Unit.ExpiryDate.Date == candidate.FirstApprovalAt!.Value.Date.AddDays(35)
+                };
+
+            var categoryCounts = await reportQuery
+                .GroupBy(row => row.category)
+                .Select(group => new { category = group.Key, count = group.Count() })
+                .ToListAsync(cancellationToken);
+            var otherStatusCounts = await reportQuery
+                .Where(row => row.category == "other")
+                .GroupBy(row => row.status)
+                .Select(group => new { status = group.Key, count = group.Count() })
+                .OrderByDescending(row => row.count)
+                .ToListAsync(cancellationToken);
+            var hospitalCategoryRows = await reportQuery
+                .GroupBy(row => new { row.hospitalId, row.category })
+                .Select(group => new IssuedCategoryRow(group.Key.hospitalId, null, null, group.Key.category, group.Count()))
+                .ToListAsync(cancellationToken);
+            var productCategoryRows = await reportQuery
+                .GroupBy(row => new { row.productCode, row.bloodType, row.category })
+                .Select(group => new IssuedCategoryRow(0, group.Key.productCode, group.Key.bloodType, group.Key.category, group.Count()))
+                .ToListAsync(cancellationToken);
+            var estimatedExpiryCount = await reportQuery.CountAsync(row => row.isEstimatedExpiry, cancellationToken);
+            var detailRows = await reportQuery
+                .OrderByDescending(row => row.receivedAt).ThenBy(row => row.bloodUnitId)
+                .Take(safeLimit)
+                .ToListAsync(cancellationToken);
+
+            var totalIssued = categoryCounts.Sum(row => row.count);
+            var hospitalIds = hospitalCategoryRows.Select(row => row.HospitalId).Distinct().ToList();
+            var hospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospitalIds.Contains(hospital.id))
+                .ToDictionaryAsync(hospital => hospital.id, hospital => hospital.name, cancellationToken);
+            string HospitalName(int id) => hospitalNames.GetValueOrDefault(id, $"รพ. #{id}");
+
+            var categoryKeys = new[] { "transfused", "expiredUnused", "inDateUnused", "other" };
+            object CategoryBreakdown(IEnumerable<IssuedCategoryRow> source)
+            {
+                var rows = source.ToList();
+                var total = rows.Sum(row => row.Count);
+                int Count(string category) => rows.Where(row => row.Category == category).Sum(row => row.Count);
+                return new
+                {
+                    issued = total,
+                    transfused = Count("transfused"),
+                    expiredUnused = Count("expiredUnused"),
+                    inDateUnused = Count("inDateUnused"),
+                    other = Count("other"),
+                    transfusedPercent = Percent(Count("transfused"), total)
+                };
+            }
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate = start, endDate = endDate?.Date, hospitalId = scopedHospitalId, productCode = productFilter, bloodType = bloodTypeFilter, dateField = "BloodUnitHistory.CreatedAt ของ Receive แรกหลังอนุมัติ", endDateInclusive = true },
+                evaluatedAt = DateTime.Now,
+                today,
+                categories = new[]
+                {
+                    new { key = "transfused", label = "ให้ผู้ป่วยแล้ว" },
+                    new { key = "expiredUnused", label = "เลยวันหมดอายุ ยังไม่มีบันทึกใช้" },
+                    new { key = "inDateUnused", label = "ยังอยู่ในอายุ ยังไม่ใช้" },
+                    new { key = "other", label = "สถานะอื่น" }
+                },
+                totals = new
+                {
+                    issued = totalIssued,
+                    byCategory = categoryKeys.Select(key =>
+                    {
+                        var count = categoryCounts.FirstOrDefault(row => row.category == key)?.count ?? 0;
+                        return new { category = key, count, percent = Percent(count, totalIssued) };
+                    }).ToList(),
+                    otherStatuses = otherStatusCounts,
+                    estimatedExpiryCount
+                },
+                byHospital = hospitalCategoryRows
+                    .GroupBy(row => row.HospitalId)
+                    .Select(group => new { hospitalId = group.Key, hospitalName = HospitalName(group.Key), breakdown = CategoryBreakdown(group) })
+                    .OrderBy(row => row.hospitalName)
+                    .ToList(),
+                byProductAndBloodType = productCategoryRows
+                    .GroupBy(row => new { productCode = string.IsNullOrWhiteSpace(row.ProductCode) ? "ไม่ระบุ" : row.ProductCode!.Trim().ToUpperInvariant(), bloodType = string.IsNullOrWhiteSpace(row.BloodType) ? "ไม่ระบุ" : row.BloodType!.Trim().ToUpperInvariant() })
+                    .Select(group => new { group.Key.productCode, group.Key.bloodType, breakdown = CategoryBreakdown(group) })
+                    .OrderBy(row => row.productCode).ThenBy(row => row.bloodType)
+                    .ToList(),
+                items = detailRows.Select(row => new
+                {
+                    row.bloodUnitId,
+                    row.bagNumber,
+                    row.productCode,
+                    row.productName,
+                    row.bloodType,
+                    hospitalId = row.hospitalId,
+                    hospitalName = HospitalName(row.hospitalId),
+                    row.receivedAt,
+                    row.expiryDate,
+                    daysSinceReceived = Math.Max(0, (today - row.receivedAt.Date).Days),
+                    row.category,
+                    row.status,
+                    row.isEstimatedExpiry
+                }).ToList(),
+                totalMatched = totalIssued,
+                isTruncated = totalIssued > safeLimit,
+                limit = safeLimit,
+                productOptions = await _context.BloodProducts.AsNoTracking()
+                    .OrderBy(product => product.ProductCode)
+                    .Select(product => new { productCode = product.ProductCode, productName = product.ProductName })
+                    .ToListAsync(cancellationToken),
+                limitations = new[]
+                {
+                    "รายงานนี้ไม่ใช่ร้อยละการทิ้งเลือด ห้ามนำไปเทียบเป้าทิ้งเลือดน้อยกว่า 5% เพราะระบบยังไม่มีบันทึกการทิ้งเลือด",
+                    "\"ยังไม่มีบันทึกใช้\" อาจหมายถึงใช้แล้วแต่ไม่ได้สแกนในระบบ",
+                    "ถุงที่จ่ายผ่าน Patient Refill อาจไม่มีประวัติ Transfuse ในตารางประวัติถุง",
+                    "วันหมดอายุบางถุงเป็นค่าประมาณ (วันอนุมัติ + 35 วัน)",
+                    "ตัวหาร = ถุงที่มี ApproveAllocation/ApproveOutstandingAllocation และมี Receive แรกที่เกิดตั้งแต่เวลาอนุมัติแรก ที่ รพ. ซึ่งไม่ใช่ HUB; รพ.ปลายทางใช้ LocationId ของ Receive นั้น ไม่ใช่ BloodUnit.HospitalId; ไม่นับถุงที่ประวัติล่าสุดเป็น CancelExpiredReturn",
+                    "\"เลยวันหมดอายุ\" และ \"ยังอยู่ในอายุ\" นับเฉพาะถุงที่ยังไม่มี Transfuse และสถานะปัจจุบันเป็น Available; ถุงที่สถานะอื่น (เช่น ระหว่างสลับคลัง) แสดงใน \"สถานะอื่น\" พร้อมค่า Status จริง",
+                    "ถุงที่ถูกสลับคลังไป รพ. อื่นหลังรับ ยังนับอยู่กับ รพ. ที่รับครั้งแรก"
+                }
+            });
+        }
+
+        [HttpGet("relative-donors")]
+        public async Task<IActionResult> GetRelativeDonorReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var cohort = RelativeDonorRequestCohort(startDate, endDate);
+            if (scopedHospitalId.HasValue)
+                cohort = cohort.Where(request => request.RequestingHospitalId == scopedHospitalId.Value);
+
+            const int RelativeDonorCohortLimit = 50_000;
+
+            // ขั้นที่ 1 (SQL): ข้อมูลแบน 1 แถวต่อคำขอ นับญาติด้วย correlated count
+            // (เดิม LEFT JOIN กับ grouped subquery แล้ว GroupBy + Count มีเงื่อนไข EF Core แปลงเป็น SQL ไม่ได้)
+            // ไม่ดึงชื่อ เบอร์โทร ความสัมพันธ์ของญาติ ชื่อผู้ป่วย หรือการวินิจฉัย
+            var requestRows = await cohort
+                .Select(request => new
+                {
+                    requestId = request.Id,
+                    hospitalId = request.RequestingHospitalId,
+                    createdAt = request.CreatedAt,
+                    relativeCount = _context.BloodRequestDonors.Count(donor => donor.BloodRequestId == request.Id)
+                })
+                .Take(RelativeDonorCohortLimit + 1)
+                .ToListAsync(cancellationToken);
+            if (requestRows.Count > RelativeDonorCohortLimit)
+                return BadRequest(new { success = false, message = "กรุณาจำกัดช่วงวันที่" });
+
+            // ขั้นที่ 2 (C#): รวมยอดในหน่วยความจำ
+            var hospitalRows = requestRows
+                .GroupBy(row => row.hospitalId)
+                .Select(group => new
+                {
+                    hospitalId = group.Key,
+                    patientRequests = group.Count(),
+                    requestsWithRegistration = group.Count(row => row.relativeCount > 0),
+                    registeredRelatives = group.Sum(row => row.relativeCount)
+                })
+                .ToList();
+            var monthlyRows = requestRows
+                .Where(row => row.createdAt.HasValue)
+                .GroupBy(row => new { row.createdAt!.Value.Year, row.createdAt.Value.Month })
+                .Select(group => new
+                {
+                    year = group.Key.Year,
+                    month = group.Key.Month,
+                    patientRequests = group.Count(),
+                    requestsWithRegistration = group.Count(row => row.relativeCount > 0),
+                    registeredRelatives = group.Sum(row => row.relativeCount)
+                })
+                .OrderBy(row => row.year).ThenBy(row => row.month)
+                .ToList();
+
+            // ขั้นที่ 3 (SQL): สรุปตามสถานะของญาติ = INNER JOIN กับ cohort เดียวกัน + GroupBy(status) + Count ธรรมดา
+            var statusRows = await (from donor in _context.BloodRequestDonors.AsNoTracking()
+                                    join request in cohort on donor.BloodRequestId equals request.Id
+                                    group donor by donor.Status into statusGroup
+                                    select new { status = statusGroup.Key, relatives = statusGroup.Count() })
+                .OrderByDescending(row => row.relatives)
+                .ToListAsync(cancellationToken);
+            var legacyRelativeNameRequests = await cohort
+                .CountAsync(request => request.DonorRelativeName != null && request.DonorRelativeName.Trim() != "", cancellationToken);
+
+            var hospitalsQuery = _context.Hospitals.AsNoTracking().AsQueryable();
+            if (scopedHospitalId.HasValue)
+                hospitalsQuery = hospitalsQuery.Where(hospital => hospital.id == scopedHospitalId.Value);
+            var hospitalsInScope = await hospitalsQuery
+                .Select(hospital => new { hospital.id, hospital.name, hospital.type })
+                .ToListAsync(cancellationToken);
+            var rowsByHospital = hospitalRows.ToDictionary(row => row.hospitalId);
+            var byHospital = hospitalsInScope
+                .Select(hospital =>
+                {
+                    rowsByHospital.TryGetValue(hospital.id, out var row);
+                    var patientRequests = row?.patientRequests ?? 0;
+                    var requestsWithRegistration = row?.requestsWithRegistration ?? 0;
+                    return new
+                    {
+                        hospitalId = hospital.id,
+                        hospitalName = hospital.name,
+                        hospitalType = hospital.type,
+                        patientRequests,
+                        requestsWithRegistration,
+                        registrationPercent = Percent(requestsWithRegistration, patientRequests),
+                        registeredRelatives = row?.registeredRelatives ?? 0
+                    };
+                })
+                .OrderByDescending(row => row.registrationPercent.HasValue)
+                .ThenByDescending(row => row.registrationPercent ?? 0)
+                .ThenByDescending(row => row.patientRequests)
+                .ThenBy(row => row.hospitalName)
+                .ToList();
+
+            var totalPatientRequests = hospitalRows.Sum(row => row.patientRequests);
+            var totalWithRegistration = hospitalRows.Sum(row => row.requestsWithRegistration);
+            var totalRelatives = hospitalRows.Sum(row => row.registeredRelatives);
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate = startDate?.Date, endDate = endDate?.Date, hospitalId = scopedHospitalId, dateField = "bloodrequests.created_at", endDateInclusive = true, requestType = "Patient", excludedStatuses = new[] { "Rejected", "Cancelled" } },
+                evaluatedAt = DateTime.Now,
+                summary = new
+                {
+                    patientRequests = totalPatientRequests,
+                    requestsWithRegistration = totalWithRegistration,
+                    registrationPercent = Percent(totalWithRegistration, totalPatientRequests),
+                    registeredRelatives = totalRelatives,
+                    averageRelativesPerRegisteredRequest = totalWithRegistration > 0 ? Math.Round(totalRelatives / (double)totalWithRegistration, 2) : (double?)null
+                },
+                // ตัวชี้วัดระดับเครือข่ายส่งเฉพาะ HUB_ADMIN และไม่ใช้ตัวกรอง รพ. (ใช้เฉพาะช่วงวันที่)
+                kpi2569 = isHubAdmin ? await BuildCommunityDonorKpiAsync(startDate, endDate, cancellationToken) : null,
+                byHospital,
+                monthlyTrend = monthlyRows,
+                byRelativeStatus = statusRows,
+                legacyRelativeNameRequests,
+                limitations = new[]
+                {
+                    "นับการลงทะเบียนญาติ ไม่ใช่การบริจาคจริง เพราะระบบยังไม่มีขั้นตอนยืนยันการบริจาค (สถานะส่วนใหญ่เป็น Waiting)",
+                    "ยังวัดผู้บริจาครายเดิม (เป้า 30%) ไม่ได้ เพราะไม่มีตัวระบุผู้บริจาค",
+                    "คอลัมน์ donor_relative_name เดิมใน bloodrequests ไม่ได้นับรวม",
+                    "นับเฉพาะคำขอ Patient ที่สถานะไม่ใช่ Rejected หรือ Cancelled กรองวันที่ด้วยวันสร้างคำขอ (bloodrequests.created_at); 1 แถวใน blood_request_donors = ญาติ 1 คน",
+                    "ตัวชี้วัดปี 2569 นับ รพ. type COMMUNITY ที่มีการลงทะเบียนญาติอย่างน้อย 1 รายการ ทั้งเครือข่าย ตามช่วงวันที่ที่เลือก (ไม่ใช้ตัวกรองโรงพยาบาล)"
+                }
+            });
+        }
+
+        private const int RationalUseMinimumSample = 5;
+        private const int CommunityDonorTarget = 2;
+
+        // Cohort มาตรฐานของการลงทะเบียนญาติ (ใช้ร่วมกันทุกรายงานเพื่อให้ตัวเลขตรงกัน):
+        // คำขอ Patient ที่สถานะไม่ใช่ Rejected/Cancelled กรองวันที่ด้วย bloodrequests.created_at ใน SQL
+        private IQueryable<BloodRequest> RelativeDonorRequestCohort(DateTime? startDate, DateTime? endDate)
+        {
+            var cohort = _context.BloodRequests.AsNoTracking()
+                .Where(request => request.RequestType == "Patient"
+                    && (request.Status == null || (request.Status != "Rejected" && request.Status != "Cancelled")));
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                cohort = cohort.Where(request => request.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                cohort = cohort.Where(request => request.CreatedAt < endExclusive);
+            }
+            return cohort;
+        }
+
+        // ตัวชี้วัดปี 2569 ระดับเครือข่าย: จำนวน รพ. type COMMUNITY ที่มีแถวใน blood_request_donors อย่างน้อย 1 แถว
+        private async Task<object> BuildCommunityDonorKpiAsync(DateTime? startDate, DateTime? endDate, CancellationToken cancellationToken)
+        {
+            var communityHospitals = _context.Hospitals.AsNoTracking().Where(hospital => hospital.type == "COMMUNITY");
+            var withRegistration = await (from donor in _context.BloodRequestDonors.AsNoTracking()
+                                          join request in RelativeDonorRequestCohort(startDate, endDate) on donor.BloodRequestId equals request.Id
+                                          join hospital in communityHospitals on request.RequestingHospitalId equals hospital.id
+                                          select request.RequestingHospitalId)
+                .Distinct()
+                .CountAsync(cancellationToken);
+            var total = await communityHospitals.CountAsync(cancellationToken);
+            return new
+            {
+                scope = "network",
+                communityHospitalsWithDonorRegistration = withRegistration,
+                communityHospitalsTotal = total,
+                // จำนวน รพ. type COMMUNITY ที่มีจริงในระบบ (ค่าเดียวกับ communityHospitalsTotal; แยก field ให้ชัดว่าไม่ใช่ตัวหารของเป้า)
+                communityHospitalCount = total,
+                target = CommunityDonorTarget,
+                // ข้อความเป้าตามสไลด์ตัวชี้วัด; เกณฑ์ผ่านคือจำนวน รพช. ที่มีการลงทะเบียน ≥ CommunityDonorTarget (2)
+                targetText = "เป้าปี 2569: อย่างน้อย 2 ใน 5 รพช.",
+                passed = withRegistration >= CommunityDonorTarget,
+                definition = "นับ รพ. type COMMUNITY ที่มีการลงทะเบียนญาติอย่างน้อย 1 รายการ ในคำขอ Patient ที่สถานะไม่ใช่ Rejected/Cancelled ตามช่วงวันที่สร้างคำขอ"
+            };
+        }
+
+        // มุมมองของ รพ. เดียว (ผู้ใช้ที่ไม่ใช่ HUB_ADMIN): ไม่ส่งตัวเลขของ รพ. อื่น
+        private async Task<object> BuildOwnHospitalDonorKpiAsync(int hospitalId, DateTime? startDate, DateTime? endDate, CancellationToken cancellationToken)
+        {
+            var hospitalType = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospital.id == hospitalId)
+                .Select(hospital => hospital.type)
+                .FirstOrDefaultAsync(cancellationToken);
+            var requestsWithRegistration = await (from request in RelativeDonorRequestCohort(startDate, endDate)
+                                                  where request.RequestingHospitalId == hospitalId
+                                                     && _context.BloodRequestDonors.Any(donor => donor.BloodRequestId == request.Id)
+                                                  select request.Id)
+                .CountAsync(cancellationToken);
+            return new
+            {
+                scope = "hospital",
+                hospitalId,
+                isCommunityHospital = string.Equals(hospitalType, "COMMUNITY", StringComparison.OrdinalIgnoreCase),
+                hasDonorRegistration = requestsWithRegistration > 0,
+                requestsWithRegistration
+            };
+        }
+
+        private static double? Percent(int part, int total)
+        {
+            if (total <= 0)
+                return null;
+            return Math.Round(part * 100.0 / total, 1);
+        }
+
+        private async Task<List<StockSummaryRow>> ReadStockSummaryAsync(int? hospitalId, CancellationToken cancellationToken)
+        {
+            var connection = _context.Database.GetDbConnection();
+            var wasClosed = connection.State == ConnectionState.Closed;
+            if (wasClosed)
+                await connection.OpenAsync(cancellationToken);
+
+            try
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = @"
+                    SELECT hospital_id,
+                           UPPER(TRIM(COALESCE(product_type, ''))),
+                           UPPER(TRIM(COALESCE(blood_group, ''))),
+                           SUM(GREATEST(COALESCE(quantity, 0), 0))
+                    FROM hospital_blood_stocks
+                    WHERE (@hospitalId IS NULL OR hospital_id = @hospitalId)
+                    GROUP BY hospital_id, UPPER(TRIM(COALESCE(product_type, ''))), UPPER(TRIM(COALESCE(blood_group, '')))";
+                var hospitalParameter = command.CreateParameter();
+                hospitalParameter.ParameterName = "@hospitalId";
+                hospitalParameter.DbType = DbType.Int32;
+                hospitalParameter.Value = hospitalId.HasValue ? hospitalId.Value : DBNull.Value;
+                command.Parameters.Add(hospitalParameter);
+
+                var rows = new List<StockSummaryRow>();
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    rows.Add(new StockSummaryRow(
+                        reader.GetInt32(0),
+                        reader.IsDBNull(1) ? "" : reader.GetString(1),
+                        reader.IsDBNull(2) ? "" : reader.GetString(2),
+                        reader.IsDBNull(3) ? 0 : Convert.ToInt32(reader.GetValue(3))));
+                }
+                return rows;
+            }
+            finally
+            {
+                if (wasClosed)
+                    await connection.CloseAsync();
+            }
+        }
+
+        private static Dictionary<string, int> BuildQuantityMap(
+            IEnumerable<StockSummaryRow> rows,
+            Func<StockSummaryRow, string> keySelector,
+            IEnumerable<string> defaultKeys)
+        {
+            var quantities = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                var key = keySelector(row).Trim();
+                if (key.Length == 0)
+                    continue;
+                quantities[key] = quantities.GetValueOrDefault(key) + row.Quantity;
+            }
+
+            foreach (var key in defaultKeys)
+                quantities.TryAdd(key, 0);
+            return quantities;
+        }
+
+        private sealed record StockSummaryRow(int HospitalId, string ProductCode, string BloodGroup, int Quantity);
+        private sealed record TransitSummaryRow(int HospitalId, string? BloodGroup, int Quantity);
+        private sealed record BagHistorySummary(int BloodUnitId, int Count, DateTime? LastHistoryAt);
+        private sealed record IssueEventSummary(int BloodUnitId, DateTime? ShippingAt, DateTime? ReceivedAt);
+        private sealed record RequestTypeMixRow(int HospitalId, string RequestType, int Requests, int Bags);
+        private sealed record HbBucketRow(int HospitalId, string? Urgency, string Bucket, int Count);
+        private sealed record IssuedCategoryRow(int HospitalId, string? ProductCode, string? BloodType, string Category, int Count);
+    }
+}

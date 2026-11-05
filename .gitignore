@@ -34,3 +34,8 @@ dist-ssr
 *.user
 *.userosscache
 *.sln.docstates
+
+# Publish output / archives (ไม่ commit)
+**/publish/
+*.7z
+*.zip

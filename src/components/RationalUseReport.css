@@ -1,0 +1,46 @@
+/* รายงานข้อมูลประกอบการใช้เลือดอย่างสมเหตุผล — scope ทั้งหมดด้วย .rur-root
+   ส่วน Hb ใช้สีกลาง (น้ำเงินเทา) สีเดียว ไม่ใช้แดง/เขียวสื่อว่าถูกหรือผิด */
+.rur-root { --rur-ink: #1e293b; --rur-muted: #64748b; --rur-line: #e2e8f0; --rur-neutral: #5b7190; --rur-neutral-soft: #e6ecf3; display: grid; gap: 16px; min-width: 0; color: var(--rur-ink); }
+.rur-root .rur-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; }
+.rur-root .rur-heading p { margin: 6px 0 0; color: var(--rur-muted); font-size: 13px; line-height: 1.5; }
+.rur-root .rur-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--rur-line); border-radius: 10px; background: #f8fafc; }
+.rur-root .rur-filters label { display: grid; gap: 5px; min-width: 160px; color: #475569; font-size: 12px; font-weight: 600; }
+.rur-root .rur-filters input, .rur-root .rur-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--rur-ink); font: inherit; font-size: 13px; }
+.rur-root .rur-filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 8px 13px; border: 1px solid #1d4ed8; border-radius: 7px; background: #1d4ed8; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rur-root .rur-filters button.rur-secondary { border-color: #cbd5e1; background: #fff; color: #334155; }
+.rur-root .rur-filters button:disabled { opacity: .55; cursor: not-allowed; }
+.rur-root .rur-scope { margin: 0; color: var(--rur-muted); font-size: 12px; }
+.rur-root .rur-panel, .rur-root .rur-limitations { min-width: 0; padding: 18px; border: 1px solid var(--rur-line); border-radius: 12px; background: #fff; }
+.rur-root .rur-panel h3, .rur-root .rur-limitations h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; font-size: 16px; }
+.rur-root .rur-panel h4 { margin: 16px 0 8px; font-size: 14px; color: #334155; }
+.rur-root .rur-help { margin: 6px 0; color: var(--rur-muted); font-size: 12px; line-height: 1.5; }
+.rur-root .rur-note { display: flex; align-items: flex-start; gap: 8px; margin: 8px 0; padding: 10px 12px; border: 1px solid #d6dee8; border-radius: 9px; background: #f4f7fa; color: #334155; font-size: 13px; line-height: 1.5; }
+.rur-root .rur-table-scroll { overflow-x: auto; border: 1px solid var(--rur-line); border-radius: 10px; }
+.rur-root .rur-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+.rur-root .rur-table th, .rur-root .rur-table td { padding: 9px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: top; }
+.rur-root .rur-table thead th { background: #f5f8fc; color: #475569; font-weight: 700; white-space: nowrap; }
+.rur-root .rur-table tbody th, .rur-root .rur-table tfoot th { font-weight: 600; }
+.rur-root .rur-table tfoot th, .rur-root .rur-table tfoot td { border-top: 2px solid #cbd5e1; background: #f8fafc; font-weight: 700; }
+.rur-root .rur-table small { display: block; margin-top: 2px; color: var(--rur-muted); font-weight: 400; }
+.rur-root .rur-row-label { display: block; }
+.rur-root .rur-number { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rur-root .rur-center { text-align: center !important; }
+.rur-root .rur-hb-table td .rur-count { display: block; font-weight: 600; }
+.rur-root .rur-hb-table td .rur-percent { display: block; color: var(--rur-muted); }
+.rur-root .rur-bar { display: block; height: 5px; margin-top: 4px; border-radius: 99px; background: var(--rur-neutral-soft); overflow: hidden; }
+.rur-root .rur-bar i { display: block; height: 100%; background: var(--rur-neutral); }
+.rur-root .rur-row-low .rur-percent, .rur-root .rur-row-low .rur-bar i { opacity: .55; }
+.rur-root .rur-low-sample { display: inline-block; margin-top: 3px; padding: 1px 7px; border: 1px dashed #94a3b8; border-radius: 99px; background: #f1f5f9; color: #475569; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.rur-root .rur-limitations { border-color: #e7d9b0; background: #fffbef; }
+.rur-root .rur-limitations ul { margin: 6px 0 0; padding-left: 20px; color: #5b4a17; font-size: 13px; line-height: 1.6; }
+.rur-root .rur-hint { display: flex; align-items: center; gap: 8px; margin: 0; color: #334155; font-size: 13px; }
+.rur-root .rur-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; color: var(--rur-muted); text-align: center; font-size: 13px; }
+.rur-root .rur-loading { padding: 16px; color: var(--rur-muted); text-align: center; }
+.rur-root .rur-error { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid #fecaca; border-radius: 9px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+.rur-root .rur-visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+@media (max-width: 768px) {
+  .rur-root .rur-filters { flex-direction: column; align-items: stretch; }
+  .rur-root .rur-filters label, .rur-root .rur-filters button { width: 100%; }
+  .rur-root .rur-panel, .rur-root .rur-limitations { padding: 14px; }
+}

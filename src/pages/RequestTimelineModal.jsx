@@ -1,4 +1,6 @@
+import { apiFetch } from "../api/apiClient";
 import React, { useEffect, useState } from "react";
+import Icon from "../components/Icon";
 
 const STATUS_CONFIG = {
   Submitted: {
@@ -6,56 +8,56 @@ const STATUS_CONFIG = {
     bg: "#fef3c7",
     color: "#d97706",
     border: "#fde68a",
-    icon: "📝",
+    icon: "note",
   },
   Acknowledged: {
     label: "เจ้าหน้าที่รับทราบคำขอ",
     bg: "#e0f2fe",
     color: "#0369a1",
     border: "#bae6fd",
-    icon: "👁️",
+    icon: "eye",
   },
   Approved: {
     label: "อนุมัติจัดจ่ายโลหิต",
     bg: "#dcfce7",
     color: "#15803d",
     border: "#86efac",
-    icon: "✅",
+    icon: "check",
   },
   Shipping: {
     label: "อยู่ระหว่างขนส่ง",
     bg: "#f3e8ff",
     color: "#7e22ce",
     border: "#e9d5ff",
-    icon: "🚚",
+    icon: "deliveryTruck",
   },
   Received: {
     label: "สแกนรับเข้าคลังย่อย",
     bg: "#e0e7ff",
     color: "#3730a3",
     border: "#c7d2fe",
-    icon: "🏥",
+    icon: "hospital",
   },
   Completed: {
     label: "ปิดงานคำขอเรียบร้อย",
     bg: "#ccfbf1",
     color: "#115e59",
     border: "#99f6e4",
-    icon: "🎉",
+    icon: "celebration",
   },
   Rejected: {
     label: "ปฏิเสธคำขอ",
     bg: "#fee2e2",
     color: "#b91c1c",
     border: "#fca5a5",
-    icon: "🛑",
+    icon: "stop",
   },
   Cancelled: {
     label: "ยกเลิกคำขอ",
     bg: "#f1f5f9",
     color: "#475569",
     border: "#cbd5e1",
-    icon: "🚫",
+    icon: "prohibited",
   },
 };
 
@@ -83,7 +85,7 @@ export default function RequestTimelineModal({
         ? `${apiBaseUrl}/api/BloodBank/requests/${requestId}/timeline`
         : `/api/BloodBank/requests/${requestId}/timeline`;
 
-      const response = await fetch(url);
+      const response = await apiFetch(url);
       if (!response.ok) throw new Error("Network response was not ok");
       const data = await response.json();
       setLogs(data);
@@ -98,6 +100,7 @@ export default function RequestTimelineModal({
 
   return (
     <div
+      className="request-timeline-modal-responsive"
       style={{
         position: "fixed",
         top: 0,
@@ -138,7 +141,7 @@ export default function RequestTimelineModal({
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "18px" }}>📜</span>
+            <Icon name="documentScroll" size={18} />
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "bold" }}>
               Audit Timeline Logs
             </h3>
@@ -165,7 +168,7 @@ export default function RequestTimelineModal({
               padding: "4px",
             }}
           >
-            ✕
+            <Icon name="close" size={18} />
           </button>
         </div>
 
@@ -186,7 +189,7 @@ export default function RequestTimelineModal({
                 color: "#64748b",
               }}
             >
-              <div style={{ fontSize: "24px", marginBottom: "8px" }}>⏳</div>
+              <div style={{ fontSize: "24px", marginBottom: "8px" }}><Icon name="hourglass" size={24} /></div>
               <p style={{ fontSize: "13px", margin: 0 }}>
                 กำลังโหลดข้อมูลประวัติคำขอ...
               </p>
@@ -199,7 +202,7 @@ export default function RequestTimelineModal({
                 color: "#94a3b8",
               }}
             >
-              <div style={{ fontSize: "32px", marginBottom: "8px" }}>📭</div>
+              <div style={{ fontSize: "32px", marginBottom: "8px" }}><Icon name="emptyInbox" size={32} /></div>
               <p style={{ fontSize: "13px", margin: 0 }}>
                 ยังไม่มีข้อมูล Timeline บันทึกในระบบสำหรับคำขอนี้
               </p>
@@ -224,7 +227,7 @@ export default function RequestTimelineModal({
                   bg: "#f1f5f9",
                   color: "#475569",
                   border: "#cbd5e1",
-                  icon: "📌",
+                  icon: "pin",
                 };
                 return (
                   <div
@@ -250,7 +253,7 @@ export default function RequestTimelineModal({
                         boxShadow: "0 1px 3px rgba(0,0,0,0.1)",
                       }}
                     >
-                      {config.icon}
+                      <Icon name={config.icon} size={14} />
                     </div>
 
                     {/* Card */}
@@ -291,7 +294,7 @@ export default function RequestTimelineModal({
                             fontFamily: "monospace",
                           }}
                         >
-                          🕒 {log.createdAt}
+                          <Icon name="clock" size={12} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "3px" }} />{log.createdAt}
                         </span>
                       </div>
                       <p
@@ -316,7 +319,7 @@ export default function RequestTimelineModal({
                       >
                         <span>ผู้ดำเนินการ:</span>
                         <strong style={{ color: "#0f172a" }}>
-                          👤 {log.actionByName || "ระบบ"}
+                          <Icon name="person" size={12} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "3px" }} />{log.actionByName || "ระบบ"}
                         </strong>
                       </div>
                     </div>
@@ -353,6 +356,84 @@ export default function RequestTimelineModal({
           </button>
         </div>
       </div>
+      <style>{`
+        .request-timeline-modal-responsive,
+        .request-timeline-modal-responsive * {
+          box-sizing: border-box;
+        }
+
+        .request-timeline-modal-responsive {
+          overflow-y: auto;
+          overscroll-behavior: contain;
+        }
+
+        .request-timeline-modal-responsive > div {
+          min-width: 0;
+        }
+
+        .request-timeline-modal-responsive h3 {
+          overflow-wrap: anywhere;
+        }
+
+        @media (max-width: 600px) {
+          .request-timeline-modal-responsive {
+            align-items: flex-start !important;
+            padding: 10px !important;
+          }
+
+          .request-timeline-modal-responsive > div {
+            width: 100% !important;
+            max-width: 100% !important;
+            max-height: calc(100dvh - 20px) !important;
+            margin: auto 0;
+            border-radius: 12px !important;
+          }
+
+          .request-timeline-modal-responsive > div > div:first-child {
+            padding: 12px 14px !important;
+            gap: 8px;
+          }
+
+          .request-timeline-modal-responsive > div > div:first-child > div {
+            min-width: 0;
+            flex-wrap: wrap;
+            gap: 6px !important;
+          }
+
+          .request-timeline-modal-responsive h3 {
+            font-size: 14px !important;
+            line-height: 1.35;
+          }
+
+          .request-timeline-modal-responsive > div > div:nth-child(2) {
+            padding: 14px !important;
+          }
+
+          .request-timeline-modal-responsive > div > div:nth-child(2) > div[style*="border-left"] {
+            margin-left: 8px !important;
+            padding-left: 16px !important;
+          }
+
+          .request-timeline-modal-responsive > div > div:nth-child(2) > div[style*="border-left"] > div > div:last-child {
+            min-width: 0;
+            overflow-wrap: anywhere;
+          }
+
+          .request-timeline-modal-responsive > div > div:nth-child(2) > div[style*="border-left"] > div > div:last-child > div:first-child {
+            align-items: flex-start !important;
+            flex-direction: column;
+            gap: 5px;
+          }
+
+          .request-timeline-modal-responsive > div > div:last-child {
+            padding: 10px 14px !important;
+          }
+
+          .request-timeline-modal-responsive button {
+            min-height: 40px;
+          }
+        }
+      `}</style>
     </div>
   );
 }

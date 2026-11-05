@@ -341,6 +341,93 @@ body {
   line-height: 1.5;
 }
 
+.push-notification-settings {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: #f1f5f9;
+  white-space: nowrap;
+}
+
+.push-notification-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 13px;
+}
+
+.push-toggle {
+  position: relative;
+  display: inline-block;
+  width: 40px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.push-toggle input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.push-toggle-slider {
+  position: absolute;
+  inset: 0;
+  cursor: pointer;
+  background: #475569;
+  border-radius: 999px;
+  transition: 0.2s;
+}
+
+.push-toggle-slider::before {
+  content: "";
+  position: absolute;
+  height: 16px;
+  width: 16px;
+  left: 3px;
+  top: 3px;
+  background: #ffffff;
+  border-radius: 50%;
+  transition: 0.2s;
+}
+
+.push-toggle input:checked + .push-toggle-slider {
+  background: #16a34a;
+}
+
+.push-toggle input:checked + .push-toggle-slider::before {
+  transform: translateX(18px);
+}
+
+.push-toggle input:disabled + .push-toggle-slider {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.push-test-btn {
+  background: #2563eb;
+  color: white;
+  border: none;
+  padding: 6px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.push-test-btn:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.push-test-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .logout-btn {
   background-color: #ef4444;
   color: white;
@@ -399,4 +486,773 @@ body {
     font-size: 12pt !important;
   }
   
+}
+/* =========================================================
+   CRHRBU RESPONSIVE FOUNDATION
+   เพิ่มกฎ Responsive ต่อท้ายเพื่อไม่รบกวนสไตล์เดิมบน Desktop
+   รองรับ Desktop / iPad / iPhone
+   ========================================================= */
+
+.admin-root-container,
+.main-wrapper,
+.white-content-card,
+.brand-section,
+.top-right-controls {
+  min-width: 0;
+}
+
+.main-wrapper {
+  align-items: stretch;
+}
+
+.white-content-card {
+  min-width: 0;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* ตารางให้เลื่อนในกรอบของตัวเอง แทนการดันทั้งหน้าให้กว้างเกินจอ */
+.table-responsive-modern,
+.table-container-white {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.table-responsive-modern table,
+.table-container-white table,
+.modern-white-table {
+  max-width: 100%;
+}
+
+/* Tablet และหน้าจอขนาดกลาง: ย้ายเมนู Sidebar มาอยู่ด้านบนเนื้อหา */
+@media (max-width: 1024px) {
+  .top-navbar {
+    gap: 14px;
+    padding: 16px 20px;
+    flex-wrap: wrap;
+  }
+
+  .brand-section {
+    flex: 1 1 280px;
+  }
+
+  .breadcrumbs {
+    line-height: 1.45;
+  }
+
+  .top-right-controls {
+    flex: 1 1 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .main-wrapper {
+    flex-direction: column;
+    padding: 0 16px 16px;
+    gap: 12px;
+  }
+
+  .left-sidebar {
+    width: 100%;
+    padding-right: 0;
+    min-width: 0;
+  }
+
+  .sidebar-menu-list {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    padding: 2px 2px 8px;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+  }
+
+  .menu-item {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    width: max-content;
+    max-width: 85vw;
+    white-space: normal;
+    padding: 11px 14px;
+    margin-bottom: 0;
+    font-size: 14px;
+  }
+
+  .white-content-card {
+    width: 100%;
+    padding: 24px;
+    border-radius: 16px;
+  }
+
+  .dashboard-grid-layout {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  }
+}
+
+/* โทรศัพท์และ iPhone */
+@media (max-width: 600px) {
+  .top-navbar {
+    align-items: flex-start;
+    padding: 14px 12px;
+    gap: 12px;
+  }
+
+  .brand-section {
+    flex: 1 1 100%;
+  }
+
+  .brand-section .logo-icon {
+    font-size: 21px;
+  }
+
+  .breadcrumbs {
+    font-size: 11px;
+    overflow-wrap: anywhere;
+  }
+
+  .top-right-controls {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .status-text-badge {
+    padding: 9px 10px;
+    font-size: 12px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+  }
+
+  .push-notification-settings {
+    width: 100%;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    min-height: 42px;
+  }
+
+  .push-test-btn {
+    min-height: 36px;
+  }
+
+  .logout-btn {
+    width: 100%;
+    min-height: 42px;
+  }
+
+  .main-wrapper {
+    padding: 0 8px 10px;
+    gap: 8px;
+  }
+
+  .sidebar-menu-list {
+    gap: 6px;
+  }
+
+  .menu-item {
+    min-height: 42px;
+    max-width: 78vw;
+    padding: 10px 12px;
+    font-size: 12px;
+    border-radius: 8px;
+  }
+
+  .menu-item > span {
+    gap: 6px !important;
+  }
+
+  .white-content-card {
+    padding: 14px 10px;
+    border-radius: 12px;
+  }
+
+  .page-title-row h2 {
+    font-size: 17px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .dashboard-grid-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .stock-card-white,
+  .barcode-panel-white,
+  .form-container-white,
+  .form-container-white-modern {
+    padding: 14px;
+  }
+
+  .blood-badges-flex {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 5px;
+  }
+
+  .blood-badge-box {
+    padding: 7px 3px;
+    min-width: 0;
+  }
+
+  .b-grp {
+    font-size: 13px;
+  }
+
+  .b-val {
+    font-size: 18px;
+  }
+
+  .form-group-grid,
+  .form-group-grid.triple {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+
+  .inventory-inline-form {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .inventory-inline-form > * {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .product-row {
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 10px;
+    padding: 10px;
+  }
+
+  .product-qty-input {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .form-title-main {
+    font-size: 17px;
+    line-height: 1.4;
+  }
+
+  .form-container-white-modern {
+    overflow-wrap: anywhere;
+  }
+
+  .table-responsive-modern table,
+  .table-container-white table,
+  .modern-white-table {
+    min-width: 620px;
+  }
+
+  .global-toast-ui {
+    top: max(10px, env(safe-area-inset-top));
+    left: 10px;
+    right: 10px;
+    padding: 12px 14px;
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+
+  .system-copyright {
+    padding: 12px 8px !important;
+    font-size: 10px !important;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* รองรับ iPhone แนวตั้งที่มีพื้นที่แนวตั้งจำกัด */
+@supports (height: 100svh) {
+  .admin-root-container {
+    min-height: 100svh;
+  }
+}
+
+/* =========================================================
+   CRHRBU RESPONSIVE NAVIGATION POLISH
+   ใช้กับ Sidebar.jsx รุ่น responsive โดยไม่แตะ logic ของระบบ
+   ========================================================= */
+.left-sidebar {
+  min-width: 0;
+}
+
+.sidebar-menu-list {
+  min-width: 0;
+}
+
+.menu-item {
+  min-width: 0;
+  outline-offset: 2px;
+}
+
+.menu-item:focus-visible {
+  outline: 2px solid #93c5fd;
+}
+
+.sidebar-menu-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sidebar-menu-label > svg,
+.sidebar-menu-label > :first-child {
+  flex: 0 0 auto;
+}
+
+.sidebar-menu-text {
+  min-width: 0;
+}
+
+.menu-item.has-badge {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sidebar-menu-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  min-width: 22px;
+  min-height: 22px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.2;
+  font-weight: 700;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.15);
+}
+
+.sidebar-menu-badge.exchange {
+  background: #f59e0b;
+}
+
+.sidebar-menu-badge.refill {
+  background: #ef4444;
+}
+
+@media (max-width: 1024px) {
+  .sidebar-menu-label {
+    gap: 7px;
+  }
+
+  .sidebar-menu-text {
+    overflow-wrap: anywhere;
+  }
+
+  .menu-item.has-badge {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .sidebar-menu-label {
+    gap: 6px;
+  }
+
+  .sidebar-menu-label > svg,
+  .sidebar-menu-label > :first-child {
+    width: 16px;
+    height: 16px;
+  }
+
+  .sidebar-menu-badge {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px 6px;
+    font-size: 10px;
+  }
+}
+
+/* =========================================================
+   CRHRBU SIDEBAR RESPONSIVE FIX — presentation only
+   Keeps every menu reachable without widening the page.
+   ========================================================= */
+.left-sidebar {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.left-sidebar .sidebar-menu-list {
+  width: 100%;
+  max-width: 100%;
+}
+
+.left-sidebar .menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.left-sidebar .sidebar-menu-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.left-sidebar .sidebar-menu-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+
+.left-sidebar .menu-item.has-badge {
+  justify-content: space-between;
+}
+
+.left-sidebar .sidebar-menu-badge {
+  flex: 0 0 auto;
+}
+
+@media (min-width: 1025px) {
+  .left-sidebar .menu-item {
+    width: 100%;
+    max-width: 100%;
+    padding: 13px 14px;
+    line-height: 1.45;
+  }
+}
+
+@media (max-width: 1024px) {
+  .left-sidebar {
+    width: 100%;
+    padding: 0;
+  }
+
+  .left-sidebar .sidebar-menu-list {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 8px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    padding: 4px 2px 10px;
+    scrollbar-width: thin;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .left-sidebar .menu-item {
+    flex: 0 0 auto;
+    width: max-content;
+    max-width: min(82vw, 360px);
+    min-height: 44px;
+    scroll-snap-align: start;
+    padding: 10px 13px;
+    margin: 0;
+    line-height: 1.35;
+  }
+
+  .left-sidebar .sidebar-menu-label {
+    flex: 0 1 auto;
+  }
+
+  .left-sidebar .menu-item.has-badge {
+    justify-content: flex-start;
+  }
+}
+
+@media (max-width: 600px) {
+  .left-sidebar .sidebar-menu-list {
+    gap: 6px;
+    padding: 3px 2px 9px;
+  }
+
+  .left-sidebar .menu-item {
+    max-width: 78vw;
+    min-height: 44px;
+    padding: 10px 11px;
+    font-size: 12px;
+    border-radius: 9px;
+  }
+
+  .left-sidebar .sidebar-menu-label {
+    gap: 6px;
+  }
+
+  .left-sidebar .sidebar-menu-text {
+    max-width: 62vw;
+    line-height: 1.35;
+  }
+
+  .left-sidebar .sidebar-menu-badge {
+    min-width: 20px;
+    min-height: 20px;
+    padding: 2px 6px;
+    font-size: 10px;
+  }
+}
+
+
+
+/* =========================================================
+   CRHRBU iOS DROPDOWN SIZING FIX — visual only
+   Keeps form controls within their parent on narrow screens.
+   Native select option popups are rendered by the browser/OS
+   and cannot be positioned or clipped reliably with page CSS.
+   ========================================================= */
+select {
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+@media (max-width: 600px) {
+  select {
+    max-width: 100%;
+    min-width: 0;
+    font-size: 16px;
+    touch-action: manipulation;
+  }
+
+  input[type="date"],
+  input[type="month"],
+  input[type="time"] {
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    font-size: 16px;
+  }
+}
+
+/* =========================================================
+   CRHRBU TOP NAVBAR POLISH
+   ปรับเฉพาะแถบด้านบน: Desktop / Tablet / Mobile
+   ========================================================= */
+.top-navbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 18px 28px;
+  min-width: 0;
+}
+
+.top-navbar .brand-section {
+  flex: 1 1 auto;
+  min-width: 220px;
+  max-width: 620px;
+}
+
+.top-navbar .brand-section .logo-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.top-navbar .breadcrumbs {
+  margin-top: 6px;
+  font-size: 12px;
+  line-height: 1.5;
+  max-width: 100%;
+}
+
+.top-navbar .top-right-controls {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-width: 0;
+}
+
+.top-navbar .crhrbu-user-badge {
+  flex: 0 1 320px !important;
+  width: 320px !important;
+  min-width: 260px !important;
+  max-width: 360px !important;
+  min-height: 48px;
+  padding: 8px 12px !important;
+  border-radius: 10px;
+}
+
+.top-navbar .push-notification-settings {
+  flex: 0 0 auto;
+  width: auto;
+  min-height: 44px;
+  padding: 8px 12px;
+  gap: 9px;
+  border-radius: 10px;
+}
+
+.top-navbar .push-notification-label {
+  white-space: nowrap;
+  line-height: 1.35;
+}
+
+.top-navbar .logout-btn {
+  flex: 0 0 auto;
+  min-width: 96px;
+  min-height: 44px;
+  padding: 9px 13px;
+  border-radius: 8px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+/* จอขนาดกลาง: ให้ข้อมูลผู้ใช้เต็มแถว และจัดตัวเลือกด้านล่างอย่างสมดุล */
+@media (max-width: 1200px) {
+  .top-navbar {
+    align-items: flex-start;
+    gap: 16px;
+    padding: 16px 20px;
+  }
+
+  .top-navbar .brand-section {
+    flex: 1 1 260px;
+  }
+
+  .top-navbar .top-right-controls {
+    flex: 1 1 100%;
+    display: grid;
+    grid-template-columns: minmax(250px, 1.2fr) minmax(230px, 1fr) auto;
+    align-items: stretch;
+    justify-content: stretch;
+    gap: 10px;
+  }
+
+  .top-navbar .crhrbu-user-badge {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: none !important;
+    height: 100%;
+  }
+
+  .top-navbar .push-notification-settings {
+    justify-content: center;
+    min-width: 0;
+  }
+}
+
+/* Tablet และหน้าต่างแคบ: แบรนด์อยู่แถวบน ส่วนการควบคุมอยู่แถวถัดไป */
+@media (max-width: 900px) {
+  .top-navbar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
+    padding: 16px 18px;
+  }
+
+  .top-navbar .brand-section {
+    flex: 0 1 auto;
+    max-width: none;
+  }
+
+  .top-navbar .top-right-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+    width: 100%;
+  }
+
+  .top-navbar .crhrbu-user-badge {
+    grid-column: 1 / -1;
+    min-height: 44px;
+  }
+
+  .top-navbar .push-notification-settings {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .top-navbar .logout-btn {
+    min-width: 110px;
+    height: 100%;
+  }
+}
+
+/* มือถือ: วางทุกส่วนเรียงลงมา กดง่าย และไม่ทำให้หน้าจอล้นแนวนอน */
+@media (max-width: 600px) {
+  .top-navbar {
+    padding: 14px 12px;
+    gap: 12px;
+  }
+
+  .top-navbar .brand-section {
+    min-width: 0;
+  }
+
+  .top-navbar .brand-section .logo-icon {
+    font-size: 21px;
+  }
+
+  .top-navbar .breadcrumbs {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+
+  .top-navbar .top-right-controls {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    width: 100%;
+  }
+
+  .top-navbar .crhrbu-user-badge {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+    padding: 9px 10px !important;
+  }
+
+  .top-navbar .push-notification-settings {
+    width: 100%;
+    min-height: 44px;
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    padding: 9px 10px;
+  }
+
+  .top-navbar .push-notification-label {
+    white-space: normal;
+    font-size: 12px;
+  }
+
+  .top-navbar .logout-btn {
+    width: 100%;
+    min-width: 0;
+    min-height: 44px;
+  }
+}
+
+
+/* =========================================================
+   CRHRBU MOBILE USER BADGE HEIGHT FIX
+   แก้กล่องข้อมูลเจ้าหน้าที่สูงผิดปกติบนมือถือ
+   ========================================================= */
+@media (max-width: 600px) {
+  .top-navbar .top-right-controls .crhrbu-user-badge {
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    flex: 0 0 auto !important;
+    align-self: stretch;
+    box-sizing: border-box;
+  }
+
+  .top-navbar .top-right-controls .crhrbu-user-badge .user-badge-content {
+    min-height: 0;
+    height: auto;
+    align-content: center;
+  }
+
+  .top-navbar .top-right-controls .crhrbu-user-badge .user-badge-line {
+    min-height: 0;
+  }
 }

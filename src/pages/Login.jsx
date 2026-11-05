@@ -1,38 +1,290 @@
-import { useState } from "react";
+import { apiFetch } from "../api/apiClient";
+import { useEffect, useState } from "react";
 import "./Login.css";
+import bloodDropIcon from "../assets/icons/blood-drop.png";
+import warningIcon from "../assets/icons/warning.png";
+import Icon from "../components/Icon";
 
 function Login({ onLoginSuccess, apiBaseUrl }) {
   const [loginForm, setLoginForm] = useState({ username: "", password: "" });
   const [isLoading, setIsLoading] = useState(false);
+  const [providerVerified, setProviderVerified] = useState(false);
+  const [verificationId, setVerificationId] = useState("");
+  const [providerProfile, setProviderProfile] = useState(null);
+  const [isNewUser, setIsNewUser] = useState(false);
+  const [registrationForm, setRegistrationForm] = useState({
+    username: "",
+    password: "",
+    confirmPassword: "",
+  });
+  const [registrationSubmitted, setRegistrationSubmitted] = useState(false);
   const [modalConfig, setModalConfig] = useState({
     isOpen: false,
     title: "",
     message: "",
-    type: "error", // 'error' | 'warning'
+    type: "error",
   });
 
-  const closeModal = () => {
+  const closeModal = () =>
     setModalConfig((prev) => ({ ...prev, isOpen: false }));
+  const showErrorModal = (message, title = "ล็อกอินไม่สำเร็จ") =>
+    setModalConfig({ isOpen: true, title, message, type: "error" });
+
+  const getName = (profile) =>
+    profile?.name_th ||
+    [profile?.firstname_th, profile?.lastname_th].filter(Boolean).join(" ") ||
+    profile?.name_eng ||
+    "บุคลากร";
+
+  // กลับมาจาก Provider แล้ว "ยังไม่ Login" เพียงเปิดด่านชั้นที่ 2 ให้กรอก Username/Password
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+
+    // ============================================================
+    // LOCAL DEVELOPMENT ONLY
+    //
+    // ต้องผ่าน 2 เงื่อนไขพร้อมกัน:
+    // 1. React ต้องรันใน Vite Development Mode
+    // 2. URL ต้องมี ?dev_bypass=true
+    //
+    // Production จะไม่สามารถเปิด bypass ได้
+    // ============================================================
+    const isDevBypass =
+      import.meta.env.DEV && params.get("dev_bypass") === "true";
+
+    if (isDevBypass) {
+      const devVerificationId = "LOCAL-DEV";
+
+      const checkLocalDevVerification = async () => {
+        setIsLoading(true);
+
+        try {
+          const response = await apiFetch(
+            `${apiBaseUrl}/api/provider-auth/status/${devVerificationId}`,
+            { skipAuth: true },
+          );
+
+          const data = await response.json().catch(() => ({}));
+
+          if (!response.ok || data.verified !== true) {
+            throw new Error(
+              data.message ||
+                "ไม่สามารถเปิดใช้งาน Local Development Authentication ได้",
+            );
+          }
+
+          setProviderProfile(data.profile || null);
+          setVerificationId(devVerificationId);
+          setProviderVerified(true);
+          setIsNewUser(data.isNewUser === true);
+
+          // ซ่อน dev_bypass จาก Address Bar
+          // แต่เก็บ verificationId ไว้ใน React state สำหรับ Login
+          window.history.replaceState(
+            {},
+            document.title,
+            window.location.pathname,
+          );
+        } catch (err) {
+          console.error("Local DEV verification error:", err);
+
+          showErrorModal(
+            err.message ||
+              "เกิดข้อผิดพลาดในการเปิด Local Development Authentication",
+            "Development Error",
+          );
+        } finally {
+          setIsLoading(false);
+        }
+      };
+
+      checkLocalDevVerification();
+      return;
+    }
+
+    // ============================================================
+    // NORMAL PROVIDER AUTHENTICATION FLOW
+    // ============================================================
+    const id = params.get("provider_verification");
+    const error = params.get("error");
+
+    if (error) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+
+      const errorMessages = {
+        pending_approval: {
+          title: "บัญชีกำลังรอการอนุมัติ",
+          message: "บัญชีของคุณถูกส่งคำขอเข้าใช้งานแล้ว และกำลังรอผู้ดูแลระบบอนุมัติ",
+        },
+        account_rejected: {
+          title: "บัญชีไม่ได้รับการอนุมัติ",
+          message: "บัญชีของคุณไม่ได้รับการอนุมัติ กรุณาติดต่อผู้ดูแลระบบ",
+        },
+        account_not_approved: {
+          title: "บัญชียังไม่ได้รับอนุมัติ",
+          message: "บัญชีของคุณยังไม่ได้รับอนุมัติ กรุณารอผู้ดูแลระบบดำเนินการ",
+        },
+      };
+
+      const errorInfo =
+        errorMessages[error] || {
+          title: "ยืนยันตัวตนไม่สำเร็จ",
+          message: "ไม่สามารถยืนยันตัวตนผ่าน Provider Authentication ได้ กรุณาลองใหม่",
+        };
+
+      showErrorModal(errorInfo.message, errorInfo.title);
+      return;
+    }
+
+    if (!id) return;
+
+    const checkProviderVerification = async () => {
+      setIsLoading(true);
+
+      try {
+        const response = await apiFetch(
+          `${apiBaseUrl}/api/provider-auth/status/${encodeURIComponent(id)}`,
+          { skipAuth: true },
+        );
+
+        const data = await response.json().catch(() => ({}));
+
+        if (!response.ok || data.verified !== true) {
+          throw new Error(
+            data.message ||
+              "ไม่สามารถตรวจสอบผลการยืนยันตัวตนผ่าน Provider Authentication ได้",
+          );
+        }
+
+        setProviderProfile(data.profile || null);
+        setVerificationId(id);
+        setProviderVerified(true);
+        setIsNewUser(data.isNewUser === true);
+
+        // ซ่อน token จาก address bar แต่เก็บไว้ใน React state สำหรับ Login ชั้นที่ 2
+        window.history.replaceState(
+          {},
+          document.title,
+          window.location.pathname,
+        );
+      } catch (err) {
+        console.error("Provider verification error:", err);
+
+        window.history.replaceState(
+          {},
+          document.title,
+          window.location.pathname,
+        );
+
+        showErrorModal(
+          err.message || "เกิดข้อผิดพลาดในการตรวจสอบ Provider Authentication",
+          "ยืนยันตัวตนไม่สำเร็จ",
+        );
+      } finally {
+        setIsLoading(false);
+      }
+    };
+
+    checkProviderVerification();
+  }, [apiBaseUrl]);
+
+  const handleProviderLogin = () => {
+    window.location.href = `${apiBaseUrl}/api/provider-auth/login`;
   };
 
-  const showErrorModal = (message, title = "ล็อกอินไม่สำเร็จ") => {
-    setModalConfig({
-      isOpen: true,
-      title,
-      message,
-      type: "error",
-    });
-  };
-
-  const handleLoginSubmit = (e) => {
+  const handleRegisterSubmit = async (e) => {
     e.preventDefault();
 
-    const cleanUsername = loginForm.username.trim();
-    const cleanPassword = loginForm.password.trim();
+    const username = registrationForm.username.trim();
+    const password = registrationForm.password;
+    const confirmPassword = registrationForm.confirmPassword;
 
-    if (!cleanUsername || !cleanPassword) {
+    if (!providerVerified || !verificationId || !isNewUser) {
       showErrorModal(
-        "กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วนก่อนเข้าสู่ระบบ",
+        "ไม่พบข้อมูลการลงทะเบียนผู้ใช้งานใหม่ กรุณายืนยันตัวตนผ่าน Provider Authentication อีกครั้ง",
+        "ไม่สามารถลงทะเบียนได้",
+      );
+      return;
+    }
+
+    if (!username || !password || !confirmPassword) {
+      showErrorModal(
+        "กรุณากรอก Username และ Password ให้ครบถ้วน",
+        "ข้อมูลไม่ครบถ้วน",
+      );
+      return;
+    }
+
+    if (password !== confirmPassword) {
+      showErrorModal(
+        "รหัสผ่านและการยืนยันรหัสผ่านไม่ตรงกัน",
+        "รหัสผ่านไม่ตรงกัน",
+      );
+      return;
+    }
+
+    setIsLoading(true);
+
+    try {
+      const response = await apiFetch(`${apiBaseUrl}/api/provider-auth/register`, {
+        method: "POST",
+        skipAuth: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          username,
+          password,
+          verificationId,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data.message || "ไม่สามารถส่งคำขอสมัครใช้งานได้");
+      }
+
+      setRegistrationForm({ username: "", password: "", confirmPassword: "" });
+      setRegistrationSubmitted(true);
+      setIsNewUser(false);
+      setVerificationId("");
+      setProviderVerified(false);
+    } catch (err) {
+      console.error("Registration Error:", err);
+      showErrorModal(
+        err.message || "เกิดข้อผิดพลาดในการส่งคำขอสมัครใช้งาน",
+        "สมัครใช้งานไม่สำเร็จ",
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleBackToProviderLogin = () => {
+    setRegistrationSubmitted(false);
+    setProviderVerified(false);
+    setIsNewUser(false);
+    setVerificationId("");
+    setProviderProfile(null);
+    setRegistrationForm({ username: "", password: "", confirmPassword: "" });
+  };
+
+  const handleLoginSubmit = async (e) => {
+    e.preventDefault();
+
+    const username = loginForm.username.trim();
+    const password = loginForm.password;
+
+    if (!providerVerified || !verificationId) {
+      showErrorModal(
+        "กรุณายืนยันตัวตนผ่าน Provider Authentication ก่อนเข้าสู่ระบบ",
+        "ยังไม่ได้ยืนยันตัวตน",
+      );
+      return;
+    }
+
+    if (!username || !password) {
+      showErrorModal(
+        "กรุณากรอกชื่อผู้ใช้และรหัสผ่านให้ครบถ้วน",
         "ข้อมูลไม่ครบถ้วน",
       );
       return;
@@ -40,97 +292,306 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
 
     setIsLoading(true);
 
-    const loginPayload = {
-      username: cleanUsername,
-      Username: cleanUsername,
-      password: cleanPassword,
-      Password: cleanPassword,
-    };
-
-    fetch(`${apiBaseUrl}/api/auth/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(loginPayload),
-    })
-      .then(async (res) => {
-        if (!res.ok) {
-          const errText = await res.text();
-          throw new Error(
-            errText || "ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง โปรดตรวจสอบอีกครั้ง",
-          );
-        }
-        return res.json();
-      })
-      .then((data) => {
-        setIsLoading(false);
-        onLoginSuccess(data);
-      })
-      .catch((err) => {
-        setIsLoading(false);
-        console.error("Login Error:", err);
-        showErrorModal(
-          err.message || "เกิดข้อผิดพลาดในการเชื่อมต่อกับเซิร์ฟเวอร์",
-        );
+    try {
+      const response = await apiFetch(`${apiBaseUrl}/api/auth/login`, {
+        method: "POST",
+        skipAuth: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password, verificationId }),
       });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        throw new Error(data.message || "ไม่สามารถเข้าสู่ระบบได้");
+      }
+
+      // ไม่เก็บ Password ไว้ใน React state หลัง Login สำเร็จ
+      setLoginForm({ username: "", password: "" });
+
+      // จุดนี้เท่านั้นที่ถือว่า Login สำเร็จและให้ App เปิด Dashboard
+      onLoginSuccess(data);
+    } catch (err) {
+      console.error("Login Error:", err);
+      showErrorModal(
+        err.message || "เกิดข้อผิดพลาดในการเชื่อมต่อกับเซิร์ฟเวอร์",
+      );
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   return (
     <div className="login-bg-wrapper">
-      {/* Background Overlay */}
       <div className="login-bg-overlay"></div>
-
-      {/* Main Glass Card */}
       <div className="login-glass-card">
         <div className="login-brand-header">
-          <div className="brand-logo-icon">🩸</div>
+          <div className="brand-logo-icon">
+            <img src={bloodDropIcon} alt="Blood" />
+          </div>
           <h2>CRHRBU</h2>
           <h3>Chiang Rai Provincial Blood Logistics Network</h3>
-          <p>ระบบบริหารจัดการโลจิสติกส์คลังโลหิตจังหวัดเชียงราย</p>
+          <p>ระบบบริหารจัดการโลจิสติกส์คลังโลหิตกลางจังหวัดเชียงราย</p>
         </div>
 
-        <form onSubmit={handleLoginSubmit} className="minimal-login-form">
-          <div className="form-group-field">
-            <label>ชื่อบัญชีผู้ใช้งาน</label>
-            <input
-              type="text"
-              placeholder="ระบุชื่อผู้ใช้งาน (Username)"
-              value={loginForm.username}
-              onChange={(e) =>
-                setLoginForm({ ...loginForm, username: e.target.value })
-              }
-              className="minimal-input"
-              autoComplete="off"
+        {!providerVerified && !registrationSubmitted ? (
+          <div className="minimal-login-form">
+            <div className="form-group-field">
+              <label>ขั้นตอนที่ 1 : ยืนยันตัวตนบุคลากร</label>
+              <div
+                style={{
+                  padding: "12px",
+                  borderRadius: "8px",
+                  fontSize: "13px",
+                  textAlign: "center",
+                  color: "#1f2937",
+                }}
+              >
+                กรุณายืนยันตัวตนผ่าน Provider Authentication ก่อนเข้าสู่ระบบ
+                CRHRBU
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn-minimal-submit"
+              onClick={handleProviderLogin}
               disabled={isLoading}
-            />
+            >
+              {isLoading ? (
+                <span className="spinner-loader"></span>
+              ) : (
+                "ยืนยันตัวตนผ่าน Provider Authentication"
+              )}
+            </button>
           </div>
+        ) : (
+          <>
+            <div
+              style={{
+                textAlign: "center",
+                marginBottom: "14px",
+                padding: "12px",
+                borderRadius: "8px",
+                fontSize: "13px",
+                color: "#166534",
+              }}
+            >
+              {registrationSubmitted ? (
+                <>
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 7,
+                    }}
+                  >
+                    <Icon name="check" size={15} />
+                    <span>ส่งคำขอสมัครใช้งานแล้ว</span>
+                  </div>
+                  <br />
+                  <strong>{getName(providerProfile)}</strong>
+                </>
+              ) : verificationId === "LOCAL-DEV" ? (
+                <>
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 7,
+                    }}
+                  >
+                    <Icon name="check" size={15} />
+                    <span>Local Development Mode</span>
+                  </div>
+                  <br />
+                  <strong>{getName(providerProfile)}</strong>
+                  <br />
+                  <span style={{ color: "#4b5563" }}>
+                    เข้าสู่ระบบด้วยบัญชี CRHRBU สำหรับการพัฒนา
+                  </span>
+                </>
+              ) : (
+                <>
+                  <div
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 7,
+                    }}
+                  >
+                    <Icon name="check" size={15} />
+                    <span>ยืนยันตัวตนผ่าน Provider Authentication สำเร็จ</span>
+                  </div>
+                  <br />
+                  <strong>{getName(providerProfile)}</strong>
+                  <br />
+                  <span style={{ color: "#4b5563" }}>
+                    {isNewUser
+                      ? "ขั้นตอนที่ 2 : ตั้งค่าบัญชีเพื่อยื่นคำขอเข้าใช้งาน"
+                      : "ขั้นตอนที่ 2 : เข้าสู่ระบบด้วยบัญชี CRHRBU"}
+                  </span>
+                </>
+              )}
+            </div>
 
-          <div className="form-group-field">
-            <label>รหัสผ่านเข้าสู่ระบบ</label>
-            <input
-              type="password"
-              placeholder="ป้อนรหัสผ่าน (Password)"
-              value={loginForm.password}
-              onChange={(e) =>
-                setLoginForm({ ...loginForm, password: e.target.value })
-              }
-              className="minimal-input"
-              autoComplete="new-password"
-              disabled={isLoading}
-            />
-          </div>
+            {registrationSubmitted ? (
+              <div
+                className="minimal-login-form"
+                style={{ textAlign: "center" }}
+              >
+                <div
+                  style={{
+                    padding: "18px",
+                    borderRadius: "10px",
+                    background: "#f0fdf4",
+                    border: "1px solid #bbf7d0",
+                    color: "#166534",
+                    lineHeight: 1.7,
+                  }}
+                >
+                  <strong>ส่งคำขอสมัครใช้งานเรียบร้อยแล้ว</strong>
+                  <br />
+                  กรุณารอผู้ดูแลระบบตรวจสอบและอนุมัติบัญชีของคุณ
+                </div>
+                <button
+                  type="button"
+                  className="btn-minimal-submit"
+                  onClick={handleBackToProviderLogin}
+                  disabled={isLoading}
+                  style={{ marginTop: "14px" }}
+                >
+                  กลับไปยืนยันตัวตนใหม่
+                </button>
+              </div>
+            ) : isNewUser ? (
+              <form onSubmit={handleRegisterSubmit} className="minimal-login-form">
+                <div
+                  style={{
+                    marginBottom: "14px",
+                    padding: "12px",
+                    borderRadius: "8px",
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    color: "#1e40af",
+                    fontSize: "13px",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  ไม่พบบัญชี CRHRBU ของคุณ<br />
+                  กรุณาตั้ง Username และ Password เพื่อยื่นคำขอเข้าใช้งาน
+                </div>
 
-          <button
-            type="submit"
-            className="btn-minimal-submit"
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <span className="spinner-loader"></span>
+                <div className="form-group-field">
+                  <label>ชื่อบัญชีผู้ใช้งาน (Username)</label>
+                  <input
+                    type="text"
+                    placeholder="กำหนดชื่อผู้ใช้งาน"
+                    value={registrationForm.username}
+                    onChange={(e) =>
+                      setRegistrationForm({
+                        ...registrationForm,
+                        username: e.target.value,
+                      })
+                    }
+                    className="minimal-input"
+                    autoComplete="username"
+                    disabled={isLoading}
+                  />
+                </div>
+
+                <div className="form-group-field">
+                  <label>รหัสผ่าน</label>
+                  <input
+                    type="password"
+                    placeholder="กำหนดรหัสผ่าน"
+                    value={registrationForm.password}
+                    onChange={(e) =>
+                      setRegistrationForm({
+                        ...registrationForm,
+                        password: e.target.value,
+                      })
+                    }
+                    className="minimal-input"
+                    autoComplete="new-password"
+                    disabled={isLoading}
+                  />
+                </div>
+
+                <div className="form-group-field">
+                  <label>ยืนยันรหัสผ่าน</label>
+                  <input
+                    type="password"
+                    placeholder="กรอกรหัสผ่านอีกครั้ง"
+                    value={registrationForm.confirmPassword}
+                    onChange={(e) =>
+                      setRegistrationForm({
+                        ...registrationForm,
+                        confirmPassword: e.target.value,
+                      })
+                    }
+                    className="minimal-input"
+                    autoComplete="new-password"
+                    disabled={isLoading}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="btn-minimal-submit"
+                  disabled={isLoading}
+                >
+                  {isLoading ? (
+                    <span className="spinner-loader"></span>
+                  ) : (
+                    "ส่งคำขอสมัครใช้งาน"
+                  )}
+                </button>
+              </form>
             ) : (
-              "เข้าสู่ระบบ"
+              <form onSubmit={handleLoginSubmit} className="minimal-login-form">
+                <div className="form-group-field">
+                  <label>ชื่อบัญชีผู้ใช้งาน</label>
+                  <input
+                    type="text"
+                    placeholder="ระบุชื่อผู้ใช้งาน (Username)"
+                    value={loginForm.username}
+                    onChange={(e) =>
+                      setLoginForm({ ...loginForm, username: e.target.value })
+                    }
+                    className="minimal-input"
+                    autoComplete="username"
+                    disabled={isLoading}
+                  />
+                </div>
+                <div className="form-group-field">
+                  <label>รหัสผ่านเข้าสู่ระบบ</label>
+                  <input
+                    type="password"
+                    placeholder="ป้อนรหัสผ่าน (Password)"
+                    value={loginForm.password}
+                    onChange={(e) =>
+                      setLoginForm({ ...loginForm, password: e.target.value })
+                    }
+                    className="minimal-input"
+                    autoComplete="current-password"
+                    disabled={isLoading}
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="btn-minimal-submit"
+                  disabled={isLoading}
+                >
+                  {isLoading ? (
+                    <span className="spinner-loader"></span>
+                  ) : (
+                    "เข้าสู่ระบบ CRHRBU"
+                  )}
+                </button>
+              </form>
             )}
-          </button>
-        </form>
+          </>
+        )}
 
         <div className="login-card-footer">
           <span>* ระบบรักษาความปลอดภัยข้อมูลคลังโลหิตกลาง</span>
@@ -144,11 +605,12 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
         </div>
       </div>
 
-      {/* 🌟 Custom Error Modal Popup */}
       {modalConfig.isOpen && (
         <div className="modal-backdrop-blur">
           <div className="minimal-modal-card">
-            <div className="modal-icon-badge">⚠️</div>
+            <div className="modal-icon-badge">
+              <img src={warningIcon} alt="Warning" />
+            </div>
             <h3>{modalConfig.title}</h3>
             <p>{modalConfig.message}</p>
             <button className="btn-modal-close" onClick={closeModal}>

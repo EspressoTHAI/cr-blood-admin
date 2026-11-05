@@ -1,5 +1,82 @@
 import { useState, useEffect, useRef } from "react";
 import RequestTimelineModal from "./RequestTimelineModal"; // ปรับ Path ตามโครงสร้างโฟลเดอร์ของคุณ
+import { apiFetch } from "../api/apiClient";
+//import Icon from "./Icon";
+import Icon from "../components/Icon";
+
+function BottomTabPagination({
+  page,
+  totalPages,
+  totalItems,
+  pageSize,
+  onPageChange,
+}) {
+  const start = totalItems === 0 ? 0 : (page - 1) * pageSize + 1;
+  const end = Math.min(page * pageSize, totalItems);
+  const buttonStyle = {
+    padding: "7px 12px",
+    border: "1px solid #cbd5e1",
+    borderRadius: "6px",
+    fontSize: "12px",
+    fontWeight: 600,
+  };
+  return (
+    <div
+      style={{
+        padding: "12px 16px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        gap: "10px",
+        flexWrap: "wrap",
+        borderTop: "1px solid #e2e8f0",
+        background: "#f8fafc",
+      }}
+    >
+      <span style={{ fontSize: "12px", color: "#475569" }}>
+        แสดง {start}–{end} จาก {totalItems} รายการ
+      </span>
+      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+        <button
+          type="button"
+          disabled={page <= 1}
+          onClick={() => onPageChange(Math.max(1, page - 1))}
+          style={{
+            ...buttonStyle,
+            background: page <= 1 ? "#e2e8f0" : "#fff",
+            color: page <= 1 ? "#94a3b8" : "#334155",
+            cursor: page <= 1 ? "not-allowed" : "pointer",
+          }}
+        >
+          ก่อนหน้า
+        </button>
+        <span
+          style={{ fontSize: "12px", fontWeight: "bold", color: "#334155" }}
+        >
+          หน้า {page} / {totalPages || 1}
+        </span>
+        <button
+          type="button"
+          disabled={totalPages === 0 || page >= totalPages}
+          onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+          style={{
+            ...buttonStyle,
+            background:
+              totalPages === 0 || page >= totalPages ? "#e2e8f0" : "#fff",
+            color:
+              totalPages === 0 || page >= totalPages ? "#94a3b8" : "#334155",
+            cursor:
+              totalPages === 0 || page >= totalPages
+                ? "not-allowed"
+                : "pointer",
+          }}
+        >
+          ถัดไป
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // 🔊 ฟังก์ชันเล่นเสียงแจ้งเตือน Real-time ด้วย Web Audio API
 function playNotificationSound(type = "info") {
@@ -47,8 +124,39 @@ function playNotificationSound(type = "info") {
   }
 }
 
+// Pickup Deadline มีผลเฉพาะใบที่ยัง Approved และยังไม่เริ่มขนส่งเท่านั้น
+function isPickupDeadlinePassed(status, deadlineStr) {
+  const rawStatus = String(status || "")
+    .trim()
+    .toLowerCase();
+  if (rawStatus !== "approved" || !deadlineStr) return false;
+  const deadline = new Date(deadlineStr);
+  return !Number.isNaN(deadline.getTime()) && deadline.getTime() <= Date.now();
+}
+function getEffectiveRequestStatus(status, deadlineStr) {
+  const rawStatus = String(status || "")
+    .trim()
+    .toLowerCase();
+  if (
+    [
+      "shipping",
+      "dispensed",
+      "received",
+      "completed",
+      "cancelled",
+      "rejected",
+    ].includes(rawStatus)
+  )
+    return rawStatus;
+  if (
+    rawStatus === "approved" &&
+    isPickupDeadlinePassed(rawStatus, deadlineStr)
+  )
+    return "expired";
+  return rawStatus;
+}
 function StatusChip({ status, deadlineStr, approvedDateStr }) {
-  const st = (status || "").toLowerCase();
+  const st = getEffectiveRequestStatus(status, deadlineStr);
 
   let bg = "#fef3c7";
   let color = "#d97706";
@@ -107,12 +215,13 @@ function StatusChip({ status, deadlineStr, approvedDateStr }) {
       >
         ● {label}
       </span>
-      {(deadlineStr || approvedDateStr) && (
-        <DeadlineBadge
-          deadlineStr={deadlineStr}
-          approvedDateStr={approvedDateStr}
-        />
-      )}
+      {["approved", "outstanding"].includes(st) &&
+        (deadlineStr || approvedDateStr) && (
+          <DeadlineBadge
+            deadlineStr={deadlineStr}
+            approvedDateStr={approvedDateStr}
+          />
+        )}
     </div>
   );
 }
@@ -148,7 +257,18 @@ function DeadlineBadge({ deadlineStr, approvedDateStr }) {
             border: "1px solid #fca5a5",
           }}
         >
-          🚨 เลยเวลา (คืนสต็อก)
+          <>
+            <Icon
+              name="alarmClock"
+              size={14}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "4px",
+              }}
+            />
+            เลยเวลา (คืนสต็อก)
+          </>
         </span>
       </div>
     );
@@ -184,7 +304,10 @@ function SummaryCards({
   trackingUnitsCount,
   onScrollToSection,
 }) {
-  const normalizeStatus = (value) => String(value || "").trim().toLowerCase();
+  const normalizeStatus = (value) =>
+    String(value || "")
+      .trim()
+      .toLowerCase();
 
   const getRequestStatus = (request) => {
     const raw = normalizeStatus(request.status || request.Status);
@@ -215,7 +338,8 @@ function SummaryCards({
       else if (status === "outstanding") acc.outstanding += 1;
       else if (status === "completed") acc.completed += 1;
       else if (status === "approved") acc.approved += 1;
-      else if (status === "shipping" || status === "received") acc.tracking += 1;
+      else if (status === "shipping" || status === "received")
+        acc.tracking += 1;
       return acc;
     },
     {
@@ -236,7 +360,7 @@ function SummaryCards({
       description: "คำขอโลหิตทั้งหมดในระบบ",
       value: totalRequestsCount,
       unit: "รายการ",
-      icon: "📋",
+      icon: "clipboard",
       targetRef: "requestsTable",
       accent: "#0284c7",
       soft: "#eff6ff",
@@ -247,7 +371,7 @@ function SummaryCards({
       description: "Submitted และ Acknowledged",
       value: counts.submitted + counts.acknowledged,
       unit: "รายการ",
-      icon: "⏳",
+      icon: "hourglass",
       targetRef: "requestsTable",
       accent: "#7c3aed",
       soft: "#f5f3ff",
@@ -258,7 +382,7 @@ function SummaryCards({
       description: "มีเลือดที่ยังจ่ายไม่ครบ",
       value: counts.outstanding,
       unit: "รายการ",
-      icon: "⚠️",
+      icon: "warning",
       targetRef: "outstanding",
       accent: "#c2410c",
       soft: "#fff7ed",
@@ -269,7 +393,7 @@ function SummaryCards({
       description: "คำขอที่ผ่านการอนุมัติแล้ว",
       value: trackingUnitsCount,
       unit: "ถุง",
-      icon: "🚚",
+      icon: "deliveryTruck",
       targetRef: "trackingTable",
       accent: "#059669",
       soft: "#ecfdf5",
@@ -280,7 +404,7 @@ function SummaryCards({
       description: "รับเข้าคลังปลายทางครบแล้ว",
       value: counts.completed,
       unit: "รายการ",
-      icon: "✅",
+      icon: "check",
       targetRef: "requestsTable",
       accent: "#166534",
       soft: "#f0fdf4",
@@ -313,17 +437,20 @@ function SummaryCards({
             boxShadow: "0 4px 14px rgba(15, 23, 42, 0.05)",
             cursor: "pointer",
             fontFamily: "inherit",
-            transition: "transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease",
+            transition:
+              "transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease",
             overflow: "hidden",
           }}
           onMouseEnter={(e) => {
             e.currentTarget.style.transform = "translateY(-2px)";
-            e.currentTarget.style.boxShadow = "0 8px 22px rgba(15, 23, 42, 0.09)";
+            e.currentTarget.style.boxShadow =
+              "0 8px 22px rgba(15, 23, 42, 0.09)";
             e.currentTarget.style.borderColor = card.accent;
           }}
           onMouseLeave={(e) => {
             e.currentTarget.style.transform = "translateY(0)";
-            e.currentTarget.style.boxShadow = "0 4px 14px rgba(15, 23, 42, 0.05)";
+            e.currentTarget.style.boxShadow =
+              "0 4px 14px rgba(15, 23, 42, 0.05)";
             e.currentTarget.style.borderColor = "#e2e8f0";
           }}
         >
@@ -380,7 +507,7 @@ function SummaryCards({
                 fontSize: "20px",
               }}
             >
-              {card.icon}
+              <Icon name={card.icon} size={30} />
             </div>
           </div>
           <div
@@ -425,9 +552,14 @@ function Dashboard({
   setVisibleHospitals,
   apiBaseUrl,
   onRefreshHospitals,
+  setCurrentTab,
 }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [sortBy, setSortBy] = useState("urgency");
+  // เก็บเฉพาะคำขอที่เข้ามาหลังจาก Dashboard โหลดครั้งแรก เพื่อไม่ติดป้าย NEW ให้รายการเก่า
+  const initialRequestIdsRef = useRef(null);
+  const [newRequestIds, setNewRequestIds] = useState(() => new Set());
+  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [isApproveModalOpen, setIsApproveModalOpen] = useState(false);
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [approveMode, setApproveMode] = useState("normal"); // normal | outstanding
@@ -444,6 +576,9 @@ function Dashboard({
   const [rawPreferences, setRawPreferences] = useState(null);
 
   const [stockSummaries, setStockSummaries] = useState([]);
+
+  // 📢 State สำหรับแถบประกาศแลกเปลี่ยนเลือด
+  const [exchangeAnnouncement, setExchangeAnnouncement] = useState(null);
 
   // 🔊 State ระบบเสียงแจ้งเตือน
   const [soundEnabled, setSoundEnabled] = useState(true);
@@ -478,8 +613,11 @@ function Dashboard({
   };
 
   const [searchPatient, setSearchPatient] = useState("");
+  const [showRequestFilters, setShowRequestFilters] = useState(false);
   const [filterHospital, setFilterHospital] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
+  const [requestDateFrom, setRequestDateFrom] = useState("");
+  const [requestDateTo, setRequestDateTo] = useState("");
   const [onlyHasDonor, setOnlyHasDonor] = useState(false);
   const [onlyEmergency, setOnlyEmergency] = useState(false);
 
@@ -496,6 +634,13 @@ function Dashboard({
   const [cancelHospital, setCancelHospital] = useState("all");
   const [cancelDateFrom, setCancelDateFrom] = useState("");
   const [cancelDateTo, setCancelDateTo] = useState("");
+
+  // Pagination แยกอิสระสำหรับแท็บด้านล่าง
+  const [trackingPage, setTrackingPage] = useState(1);
+  const [outstandingPage, setOutstandingPage] = useState(1);
+  const [cancelPage, setCancelPage] = useState(1);
+  const [completedPage, setCompletedPage] = useState(1);
+  const bottomTabPageSize = 10;
 
   const [isMinStockModalOpen, setIsMinStockModalOpen] = useState(false);
   const [editingMinStocks, setEditingMinStocks] = useState([]);
@@ -554,9 +699,36 @@ function Dashboard({
     }
   }, [requests, soundEnabled, user]);
 
+  // ตรวจจับคำขอที่เพิ่งปรากฏหลังจากโหลดข้อมูลครั้งแรก
+  useEffect(() => {
+    const currentIds = new Set(
+      (requests || []).map((r) => String(r.id ?? r.Id ?? "")).filter(Boolean),
+    );
+    if (initialRequestIdsRef.current === null) {
+      // รอจนโหลดรายการครั้งแรกที่มีข้อมูลจริง เพื่อไม่ติด NEW ให้ข้อมูลเก่าทั้งหมด
+      if (currentIds.size === 0) return;
+      initialRequestIdsRef.current = currentIds;
+      return;
+    }
+    const addedIds = [...currentIds].filter(
+      (id) => !initialRequestIdsRef.current.has(id),
+    );
+    if (addedIds.length) {
+      setNewRequestIds((prev) => {
+        const next = new Set(prev);
+        addedIds.forEach((id) => next.add(id));
+        return next;
+      });
+      initialRequestIdsRef.current = new Set([
+        ...initialRequestIdsRef.current,
+        ...currentIds,
+      ]);
+    }
+  }, [requests]);
+
   useEffect(() => {
     if (!apiBaseUrl || !uId) return;
-    fetch(`${apiBaseUrl}/api/BloodBank/requests/read-ids/${uId}`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/requests/read-ids/${uId}`)
       .then((res) => {
         if (!res.ok) throw new Error("Failed to fetch read logs");
         return res.json();
@@ -579,17 +751,29 @@ function Dashboard({
 
     const loadNotifications = async () => {
       try {
-        const res = await fetch(
+        const res = await apiFetch(
           `${apiBaseUrl}/api/BloodBank/notifications/${encodeURIComponent(myHospitalId)}?userId=${encodeURIComponent(uId || "")}`,
         );
         if (!res.ok) throw new Error("Failed to fetch notifications");
         const data = await res.json();
         if (cancelled) return;
 
-        const list = Array.isArray(data?.notifications)
+        const rawList = Array.isArray(data?.notifications)
           ? data.notifications
           : [];
-        const unread = Number(data?.unreadCount || 0);
+        // Guard against repeated rows returned by legacy API/data.
+        const seenNotificationIds = new Set();
+        const list = rawList.filter((item, index) => {
+          const id = item?.id ?? item?.Id;
+          if (id == null) return true;
+          const key = String(id);
+          if (seenNotificationIds.has(key)) return false;
+          seenNotificationIds.add(key);
+          return true;
+        });
+        const unread = list.filter(
+          (item) => !Boolean(item?.isRead ?? item?.IsRead),
+        ).length;
 
         setNotifications(list);
         setUnreadNotificationCount(unread);
@@ -626,6 +810,138 @@ function Dashboard({
   const [approvedQtyInput, setApprovedQtyInput] = useState(1);
   const [outstandingRemark, setOutstandingRemark] = useState("");
 
+  // Receive workflow: scan multiple bags, then confirm receipt once.
+  const [receivePendingRequests, setReceivePendingRequests] = useState([]);
+  const [receiveLoading, setReceiveLoading] = useState(false);
+  const [receiveSelectedRequest, setReceiveSelectedRequest] = useState(null);
+  const [receiveScannedBags, setReceiveScannedBags] = useState([]);
+  const [receiveExpiryDates, setReceiveExpiryDates] = useState({});
+  const [receiveBagInput, setReceiveBagInput] = useState("");
+  const [isReceivingBags, setIsReceivingBags] = useState(false);
+  const receiveBagInputRef = useRef(null);
+
+  const fetchReceivePendingRequests = async () => {
+    if (!apiBaseUrl || String(user?.role || "").toUpperCase() === "HUB_ADMIN")
+      return;
+    setReceiveLoading(true);
+    try {
+      const res = await apiFetch(
+        `${apiBaseUrl}/api/BloodBank/requests/receive-pending`,
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok)
+        throw new Error(data.message || "ไม่สามารถโหลดรายการรอตรวจรับได้");
+      setReceivePendingRequests(Array.isArray(data) ? data : []);
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    } finally {
+      setReceiveLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeBottomTab === "receive") fetchReceivePendingRequests();
+  }, [activeBottomTab, apiBaseUrl, forceUpdateTick]);
+
+  useEffect(() => {
+    if (receiveSelectedRequest && receiveBagInputRef.current)
+      receiveBagInputRef.current.focus();
+  }, [receiveSelectedRequest, receiveScannedBags]);
+
+  const addReceiveScannedBag = (event) => {
+    event.preventDefault();
+    const bagNumber = receiveBagInput.trim().toUpperCase();
+    if (!bagNumber || !receiveSelectedRequest) return;
+    const matchingUnit = (receiveSelectedRequest.units || []).find(
+      (unit) =>
+        String(unit.bagNumber || unit.BagNumber || "")
+          .trim()
+          .toUpperCase() === bagNumber,
+    );
+    if (!matchingUnit) {
+      showToast(
+        `⚠️ ไม่พบถุง ${bagNumber} ในใบจ่ายนี้ หรือถุงนี้รับเข้าคลังแล้ว`,
+      );
+      setReceiveBagInput("");
+      return;
+    }
+    if (receiveScannedBags.includes(bagNumber)) {
+      showToast(`⚠️ ถุง ${bagNumber} ถูกสแกนแล้ว`);
+      setReceiveBagInput("");
+      return;
+    }
+    setReceiveScannedBags((previous) => [...previous, bagNumber]);
+    setReceiveBagInput("");
+  };
+
+  const confirmReceiveScannedBags = async () => {
+    if (
+      !receiveSelectedRequest ||
+      receiveScannedBags.length === 0 ||
+      isReceivingBags
+    )
+      return;
+    const requestId =
+      receiveSelectedRequest.requestId ||
+      receiveSelectedRequest.id ||
+      receiveSelectedRequest.Id;
+    if (!requestId) return showToast("❌ ไม่พบเลขที่ใบจ่ายเลือด");
+    const scannedUnits = (receiveSelectedRequest.units || []).filter((unit) =>
+      receiveScannedBags.includes(
+        String(unit.bagNumber || unit.BagNumber || "")
+          .trim()
+          .toUpperCase(),
+      ),
+    );
+    const missingExpiry = scannedUnits.find((unit) => {
+      const bag = String(unit.bagNumber || unit.BagNumber || "")
+        .trim()
+        .toUpperCase();
+      return !unit.expiryDateVerified && !receiveExpiryDates[bag];
+    });
+    if (missingExpiry)
+      return showToast(
+        `⚠️ กรุณากรอกวันหมดอายุตามฉลากจริงของถุง ${missingExpiry.bagNumber || missingExpiry.BagNumber}`,
+      );
+    if (
+      !window.confirm(
+        `ยืนยันรับเลือด ${receiveScannedBags.length} ถุง จากใบจ่าย #${requestId} หรือไม่?`,
+      )
+    )
+      return;
+    setIsReceivingBags(true);
+    try {
+      const res = await apiFetch(
+        `${apiBaseUrl}/api/BloodBank/requests/${requestId}/receive`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            BagNumbers: receiveScannedBags,
+            ExpiryDates: receiveExpiryDates,
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "ยืนยันรับเลือดไม่สำเร็จ");
+      showToast(
+        data.message ||
+          `✅ ยืนยันรับเลือด ${receiveScannedBags.length} ถุงเรียบร้อย`,
+      );
+      setReceiveSelectedRequest(null);
+      setReceiveScannedBags([]);
+      setReceiveExpiryDates({});
+      setReceiveBagInput("");
+      await fetchReceivePendingRequests();
+      setForceUpdateTick((value) => value + 1);
+      if (typeof onRefreshHospitals === "function") onRefreshHospitals();
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    } finally {
+      setIsReceivingBags(false);
+    }
+  };
+
   const [currentTime, setCurrentTime] = useState(new Date());
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -634,7 +950,7 @@ function Dashboard({
 
   useEffect(() => {
     if (!apiBaseUrl) return;
-    fetch(`${apiBaseUrl}/api/BloodBank/products`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/products`)
       .then((res) => res.json())
       .then((data) => {
         const productNames = data.map((p) =>
@@ -648,7 +964,7 @@ function Dashboard({
   useEffect(() => {
     if (!uId || !apiBaseUrl) return;
 
-    fetch(`${apiBaseUrl}/api/BloodBank/user/dashboard-view/${uId}`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/user/dashboard-view/${uId}`)
       .then((res) => res.json())
       .then((data) => {
         setRawPreferences(data);
@@ -687,7 +1003,7 @@ function Dashboard({
   useEffect(() => {
     if (!apiBaseUrl) return;
 
-    fetch(`${apiBaseUrl}/api/BloodBank/stock/summary`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/stock/summary`)
       .then((res) => res.json())
       .then((data) => setStockSummaries(data))
       .catch((err) => console.error("Fetch Stock Error:", err));
@@ -699,7 +1015,7 @@ function Dashboard({
             myHospitalId,
           )}`;
 
-    fetch(trackingUrl)
+    apiFetch(trackingUrl)
       .then((res) => {
         if (!res.ok) throw new Error("ไม่สามารถโหลดข้อมูล Tracking ได้");
         return res.json();
@@ -712,7 +1028,7 @@ function Dashboard({
             : `${apiBaseUrl}/api/BloodBank/requests/history?hospitalId=${encodeURIComponent(
                 myHospitalId,
               )}`;
-        fetch(historyUrl)
+        apiFetch(historyUrl)
           .then((res) => res.json())
           .then((data) => setHistoryLogistics(Array.isArray(data) ? data : []))
           .catch(() => setHistoryLogistics([]));
@@ -723,6 +1039,196 @@ function Dashboard({
     if (isApproveModalOpen && bagInputRef.current) bagInputRef.current.focus();
   }, [isApproveModalOpen, scannedBags]);
 
+  // 📢 ดึงข้อมูลประกาศแลกเปลี่ยนเลือดที่ยังมีผลอยู่ เพื่อแสดงแถบประกาศบน Dashboard
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+
+    let isMounted = true;
+
+    const fetchExchangeAnnouncementData = async () => {
+      try {
+        const safeFetchJson = async (url) => {
+          try {
+            const res = await apiFetch(url);
+            if (!res.ok) return [];
+            return await res.json();
+          } catch {
+            return [];
+          }
+        };
+
+        const hospId = myHospitalId || 1;
+
+        const [feedRes, myPostsRes, inventoryRes] = await Promise.all([
+          safeFetchJson(`${apiBaseUrl}/api/BloodBank/exchange/feed/${hospId}`),
+          safeFetchJson(
+            `${apiBaseUrl}/api/BloodBank/exchange/my-posts/${hospId}`,
+          ),
+          safeFetchJson(`${apiBaseUrl}/api/BloodBank/inventory`),
+        ]);
+
+        if (!isMounted) return;
+
+        const feedList = Array.isArray(feedRes) ? feedRes : [];
+        const myList = Array.isArray(myPostsRes) ? myPostsRes : [];
+        const inventoryList = Array.isArray(inventoryRes) ? inventoryRes : [];
+
+        // รวมประกาศที่สถานะยังเปิดอยู่ (Status === "OPEN")
+        const allPosts = [...feedList, ...myList];
+        const openPostsMap = new Map();
+        for (const post of allPosts) {
+          const postId = post.id ?? post.Id;
+          const status = String(post.status ?? post.Status ?? "").toUpperCase();
+          if (
+            status === "OPEN" &&
+            postId != null &&
+            !openPostsMap.has(postId)
+          ) {
+            openPostsMap.set(postId, post);
+          }
+        }
+
+        const openPosts = Array.from(openPostsMap.values());
+
+        if (openPosts.length === 0) {
+          setExchangeAnnouncement(null);
+          return;
+        }
+
+        // ค้นหาถุงเลือดที่เกี่ยวข้องและตรวจสอบวันหมดอายุ
+        const candidates = [];
+
+        for (const post of openPosts) {
+          const rawBagNumber = post.bagNumber ?? post.BagNumber;
+          const cleanBag = rawBagNumber
+            ? String(rawBagNumber).trim().toUpperCase()
+            : "";
+
+          // ค้นหาถุงเลือดใน Inventory
+          const matchedUnit = cleanBag
+            ? inventoryList.find((u) => {
+                const uBag = String(u.bagNumber ?? u.BagNumber ?? "")
+                  .trim()
+                  .toUpperCase();
+                return uBag === cleanBag;
+              })
+            : null;
+
+          // ดึงข้อมูลหมู่เลือด
+          const rawBloodType =
+            post.bloodType ??
+            post.BloodType ??
+            post.bloodGroup ??
+            post.BloodGroup ??
+            matchedUnit?.bloodType ??
+            matchedUnit?.BloodType ??
+            "";
+
+          const bloodGroup = String(rawBloodType)
+            .replace(/^หมู่\s*/i, "")
+            .trim();
+
+          // แปลงปีต้นทางให้เป็น ค.ศ. สำหรับ JS Date อย่างถูกต้อง
+          const toCeYear = (rawYear) => {
+            if (rawYear > 2943) return rawYear - 1086; // กรณีบวก 543 ซ้ำซ้อน (เช่น 3112)
+            if (rawYear > 2400) return rawYear - 543; // ปี พ.ศ. (เช่น 2569)
+            return rawYear; // ปี ค.ศ. (เช่น 2026)
+          };
+
+          // ฟังก์ชันตรวจสอบรูปแบบวันที่ต้นทาง (พ.ศ. หรือ ค.ศ.) และแปลงเป็น JS Date ให้ถูกต้อง
+          const parseSafeExpiryDate = (val) => {
+            if (!val) return null;
+            if (val instanceof Date) {
+              if (isNaN(val.getTime())) return null;
+              const year = val.getFullYear();
+              const ceYear = toCeYear(year);
+              if (ceYear !== year) {
+                const normalized = new Date(val.getTime());
+                normalized.setFullYear(ceYear);
+                return isNaN(normalized.getTime()) ? null : normalized;
+              }
+              return val;
+            }
+
+            const str = String(val).trim();
+            // ตรวจสอบรูปแบบข้อความ dd/MM/yyyy หรือ [PRC] Exp: dd/MM/yyyy
+            const dmyMatch =
+              str.match(/Exp:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i) ||
+              str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+            if (dmyMatch) {
+              const day = parseInt(dmyMatch[1], 10);
+              const month = parseInt(dmyMatch[2], 10) - 1;
+              const rawYear = parseInt(dmyMatch[3], 10);
+              const ceYear = toCeYear(rawYear);
+              const parsed = new Date(ceYear, month, day);
+              return isNaN(parsed.getTime()) ? null : parsed;
+            }
+
+            // ตรวจสอบกรณีเป็น ISO Date String เช่น "2026-08-31T00:00:00"
+            const isoParsed = new Date(str);
+            if (!isNaN(isoParsed.getTime())) {
+              const year = isoParsed.getFullYear();
+              const ceYear = toCeYear(year);
+              if (ceYear !== year) {
+                isoParsed.setFullYear(ceYear);
+              }
+              return isNaN(isoParsed.getTime()) ? null : isoParsed;
+            }
+
+            return null;
+          };
+
+          // ตรวจสอบวันหมดอายุตามลำดับความสัมพันธ์ของระบบเดิม
+          let expiryDateObj =
+            parseSafeExpiryDate(
+              matchedUnit?.expiryDate ?? matchedUnit?.ExpiryDate,
+            ) ||
+            parseSafeExpiryDate(post.expiryDate ?? post.ExpiryDate) ||
+            parseSafeExpiryDate(post.note ?? post.Note);
+
+          if (expiryDateObj && !isNaN(expiryDateObj.getTime()) && bloodGroup) {
+            candidates.push({
+              post,
+              bloodGroup,
+              expiryDate: expiryDateObj,
+            });
+          }
+        }
+
+        if (candidates.length === 0) {
+          setExchangeAnnouncement(null);
+          return;
+        }
+
+        // เลือกถุงที่หมดอายุเร็วที่สุด
+        candidates.sort(
+          (a, b) => a.expiryDate.getTime() - b.expiryDate.getTime(),
+        );
+        const earliest = candidates[0];
+
+        setExchangeAnnouncement({
+          bloodGroup: earliest.bloodGroup,
+          expiryDate: earliest.expiryDate,
+          formattedExpiryDate: earliest.expiryDate.toLocaleDateString("th-TH"),
+        });
+      } catch (err) {
+        console.error(
+          "Error fetching exchange announcements for Dashboard:",
+          err,
+        );
+        if (isMounted) setExchangeAnnouncement(null);
+      }
+    };
+
+    fetchExchangeAnnouncementData();
+    const intervalId = setInterval(fetchExchangeAnnouncementData, 5000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(intervalId);
+    };
+  }, [apiBaseUrl, myHospitalId, forceUpdateTick]);
+
   const handleApproveWithPayload = (requestId, payloadData, isV2 = false) => {
     const endpoint = isV2
       ? `${apiBaseUrl}/api/BloodBank/requests/approve-v2/${requestId}`
@@ -730,7 +1236,7 @@ function Dashboard({
 
     const method = isV2 ? "PUT" : "POST";
 
-    fetch(endpoint, {
+    apiFetch(endpoint, {
       method: method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payloadData),
@@ -755,8 +1261,56 @@ function Dashboard({
       });
   };
 
+  // HUB_ADMIN คืนสต๊อกเฉพาะใบที่ Approved และเลย Pickup Deadline
+  const handleCancelExpiredRequest = async (request) => {
+    const requestId = request?.id || request?.Id;
+    const rawStatus = request?.status || request?.Status;
+    const deadline =
+      request?.pickupDeadline ||
+      request?.PickupDeadline ||
+      request?.pickup_deadline;
+    if (
+      !requestId ||
+      getEffectiveRequestStatus(rawStatus, deadline) !== "expired"
+    ) {
+      showToast(
+        "⚠️ คืนสต๊อกได้เฉพาะใบที่เลย Pickup Deadline และยังไม่ได้เริ่มขนส่ง",
+      );
+      return;
+    }
+    if (
+      !window.confirm(
+        `ใบคำขอ #${requestId} เลยกำหนดรับเลือดแล้ว\n\nระบบจะคืนเฉพาะถุงที่ยังอยู่สถานะ Approved กลับเข้าคลัง HUB\nถุงที่เริ่มขนส่งหรือรับเข้าปลายทางแล้วจะไม่ถูกคืน\n\nยืนยันคืนสต๊อกหรือไม่?`,
+      )
+    )
+      return;
+    try {
+      const res = await apiFetch(
+        `${apiBaseUrl}/api/BloodBank/requests/cancel-expired/${requestId}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            UserId: Number(uId),
+            HospitalId: Number(myHospitalId),
+            Reason: "เลย Pickup Deadline และโรงพยาบาลปลายทางยังไม่มารับเลือด",
+          }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "ไม่สามารถคืนสต๊อกได้");
+      showToast(data.message || "♻️ คืนเลือดเข้าคลัง HUB สำเร็จ");
+      setForceUpdateTick((p) => p + 1);
+      if (typeof onRefreshHospitals === "function") onRefreshHospitals();
+      window.setTimeout(() => window.location.reload(), 500);
+    } catch (err) {
+      console.error("Cancel expired blood request error:", err);
+      showToast(`❌ ${err.message || "ไม่สามารถคืนสต๊อกได้"}`);
+    }
+  };
+
   const handleDispatchShipping = (requestId) => {
-    fetch(`${apiBaseUrl}/api/BloodBank/requests/shipping/${requestId}`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/requests/shipping/${requestId}`, {
       method: "PUT",
     })
       .then((res) => {
@@ -777,14 +1331,21 @@ function Dashboard({
     const hospitalId = req?.requestingHospitalId || req?.RequestingHospitalId;
     const hospitalName = getHospitalName(hospitalId);
     const patientName = req?.patientName || req?.PatientName || "-";
-    const requestType = (req?.requestType || req?.RequestType || "Patient").toLowerCase();
+    const requestType = (
+      req?.requestType ||
+      req?.RequestType ||
+      "Patient"
+    ).toLowerCase();
     const bloodType = req?.bloodType || req?.BloodType || "-";
     const productCode = req?.productCode || req?.ProductCode || "-";
     const amount = Number(req?.approvedQuantity || req?.ApprovedQuantity || 0);
     const rawBags = req?.bagNumbers || req?.BagNumbers || [];
     const bagNumbers = Array.isArray(rawBags)
       ? rawBags
-      : String(rawBags).split(",").map((x) => x.trim()).filter(Boolean);
+      : String(rawBags)
+          .split(",")
+          .map((x) => x.trim())
+          .filter(Boolean);
 
     if (!requestId || amount <= 0) {
       showToast("❌ ยังไม่มีจำนวนถุงที่อนุมัติสำหรับพิมพ์ใบเบิก");
@@ -799,18 +1360,26 @@ function Dashboard({
 
     const escapeHtml = (value) =>
       String(value ?? "")
-        .replace(/&/g, "&amp;").replace(/</g, "&lt;")
-        .replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
         .replace(/'/g, "&#039;");
 
     const rows = bagNumbers.length
-      ? bagNumbers.map((bag, index) => `
+      ? bagNumbers
+          .map(
+            (bag, index) => `
           <tr><td>${index + 1}</td><td>${escapeHtml(bag)}</td></tr>
-        `).join("")
+        `,
+          )
+          .join("")
       : `<tr><td colspan="2">ระบบไม่มีเลขถุงในข้อมูลใบคำขอนี้</td></tr>`;
 
     const deadline = req?.pickupDeadline || req?.PickupDeadline;
-    const deadlineText = deadline ? new Date(deadline).toLocaleString("th-TH") : "-";
+    const deadlineText = deadline
+      ? new Date(deadline).toLocaleString("th-TH")
+      : "-";
 
     popup.document.write(`<!doctype html>
 <html lang="th">
@@ -902,7 +1471,7 @@ th { background:#f3f4f6; }
       });
     });
 
-    fetch(`${apiBaseUrl}/api/BloodBank/inventory/update-quantity`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/inventory/update-quantity`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -926,7 +1495,7 @@ th { background:#f3f4f6; }
 
     try {
       if (apiBaseUrl) {
-        const res = await fetch(`${apiBaseUrl}/api/BloodBank/stock/summary`);
+        const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/stock/summary`);
         if (res.ok) {
           const data = await res.json();
           if (Array.isArray(data)) {
@@ -968,7 +1537,9 @@ th { background:#f3f4f6; }
         {};
 
       productCodes.forEach((product) => {
-        const productCode = String(product || "").trim().toUpperCase();
+        const productCode = String(product || "")
+          .trim()
+          .toUpperCase();
         if (!productCode) return;
 
         const raw =
@@ -981,17 +1552,11 @@ th { background:#f3f4f6; }
           hospitalName: h.hospitalName || h.name || h.HospitalName || "-",
           productCode,
           minO: Number(raw?.O ?? raw?.o ?? raw?.MinO ?? raw?.minO ?? 0),
-          limitO: Number(
-            raw?.LimitO ?? raw?.limitO ?? raw?.LimitOValue ?? 0,
-          ),
+          limitO: Number(raw?.LimitO ?? raw?.limitO ?? raw?.LimitOValue ?? 0),
           minA: Number(raw?.A ?? raw?.a ?? raw?.MinA ?? raw?.minA ?? 0),
-          limitA: Number(
-            raw?.LimitA ?? raw?.limitA ?? raw?.LimitAValue ?? 0,
-          ),
+          limitA: Number(raw?.LimitA ?? raw?.limitA ?? raw?.LimitAValue ?? 0),
           minB: Number(raw?.B ?? raw?.b ?? raw?.MinB ?? raw?.minB ?? 0),
-          limitB: Number(
-            raw?.LimitB ?? raw?.limitB ?? raw?.LimitBValue ?? 0,
-          ),
+          limitB: Number(raw?.LimitB ?? raw?.limitB ?? raw?.LimitBValue ?? 0),
           minAb: Number(
             raw?.AB ?? raw?.Ab ?? raw?.ab ?? raw?.MinAb ?? raw?.minAb ?? 0,
           ),
@@ -1005,12 +1570,10 @@ th { background:#f3f4f6; }
     setEditingMinStocks(defaultData);
     setIsMinStockModalOpen(true);
   };
-;
-
   const saveMinStock = () => {
     if (!apiBaseUrl) return;
 
-    fetch(`${apiBaseUrl}/api/BloodBank/minstock/update`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/minstock/update`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(editingMinStocks),
@@ -1033,8 +1596,9 @@ th { background:#f3f4f6; }
 
     try {
       // ดึงยอดจาก DB ล่าสุดทุกครั้งที่เปิด Modal
-      const res = await fetch(`${apiBaseUrl}/api/BloodBank/stock/summary`);
-      if (!res.ok) throw new Error(`โหลดคลังเลือดไม่สำเร็จ (Error ${res.status})`);
+      const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/stock/summary`);
+      if (!res.ok)
+        throw new Error(`โหลดคลังเลือดไม่สำเร็จ (Error ${res.status})`);
 
       const summaries = await res.json();
       setStockSummaries(summaries);
@@ -1044,9 +1608,7 @@ th { background:#f3f4f6; }
       );
 
       const currentStockObj =
-        summary?.currentStock ||
-        summary?.CurrentStock ||
-        {};
+        summary?.currentStock || summary?.CurrentStock || {};
 
       const initialStock = {};
 
@@ -1081,10 +1643,7 @@ th { background:#f3f4f6; }
 
         sourceMaps.forEach((src) => {
           ["O", "A", "B", "AB"].forEach((bg) => {
-            const value =
-              src[bg] ??
-              src[bg.toLowerCase()] ??
-              0;
+            const value = src[bg] ?? src[bg.toLowerCase()] ?? 0;
             total[bg] += Math.max(0, Number(value) || 0);
           });
         });
@@ -1107,6 +1666,32 @@ th { background:#f3f4f6; }
       return (visibleHospitals || {})[hId] !== true;
     }) || [];
 
+  // ระบุคำขอใหม่จากเวลา CreatedAt เพื่อให้ทุกบัญชีเห็น NEW ตรงกัน
+  // และคงการตรวจจับคำขอที่เข้ามาระหว่างเปิด Dashboard ไว้ด้วย
+  const isNewRequest = (request) => {
+    const requestId = String(request?.id ?? request?.Id ?? "");
+    const status = String(
+      request?.status ?? request?.Status ?? "",
+    ).toLowerCase();
+    if (!["submitted", "pending", "acknowledged"].includes(status))
+      return false;
+    if (requestId && newRequestIds.has(requestId)) return true;
+
+    const createdAt =
+      request?.createdAt ??
+      request?.CreatedAt ??
+      request?.requestedAt ??
+      request?.RequestedAt ??
+      request?.requestDate ??
+      request?.RequestDate;
+    if (!createdAt) return false;
+    const createdTime = new Date(createdAt).getTime();
+    const ageMs = Date.now() - createdTime;
+    return (
+      Number.isFinite(createdTime) && ageMs >= 0 && ageMs <= 10 * 60 * 1000
+    );
+  };
+
   const sortedPendingRequests = [...(requests || [])]
     .filter((r) => {
       const st = (r.status || r.Status || "").toLowerCase();
@@ -1126,6 +1711,13 @@ th { background:#f3f4f6; }
       );
     })
     .sort((a, b) => {
+      // คำขอใหม่ที่ยังรอดำเนินการต้องอยู่บนสุด ไม่ว่าผู้ใช้เลือก sort แบบใด
+      const statusA = String(a.status || a.Status || "").toLowerCase();
+      const statusB = String(b.status || b.Status || "").toLowerCase();
+      const isNewA = isNewRequest(a);
+      const isNewB = isNewRequest(b);
+      if (isNewA !== isNewB) return isNewA ? -1 : 1;
+
       // ==========================================
       // 🚨 1. SORT BY URGENCY
       // ==========================================
@@ -1168,7 +1760,11 @@ th { background:#f3f4f6; }
       // ==========================================
       // ⏱️ 3. FIFO
       // ==========================================
-      if (sortBy === "time") {
+      if (
+        sortBy === "time" ||
+        sortBy === "oldest-first" ||
+        sortBy === "newest-first"
+      ) {
         const dateA = new Date(
           a.createdAt ||
             a.CreatedAt ||
@@ -1191,12 +1787,15 @@ th { background:#f3f4f6; }
             b.CreatedDate,
         ).getTime();
 
+        const direction = sortBy === "newest-first" ? -1 : 1;
         if (Number.isFinite(dateA) && Number.isFinite(dateB)) {
-          return dateA - dateB;
+          return (dateA - dateB) * direction;
         }
 
         // fallback กรณีไม่มีวันที่
-        return Number(a.id || a.Id || 0) - Number(b.id || b.Id || 0);
+        return (
+          (Number(a.id || a.Id || 0) - Number(b.id || b.Id || 0)) * direction
+        );
       }
 
       // ==========================================
@@ -1212,13 +1811,8 @@ th { background:#f3f4f6; }
 
   const trackingUnitsCount = historyLogistics.reduce((total, item) => {
     const status = (item.status || item.Status || "").toLowerCase();
-    const allowedStatuses = [
-      "approved",
-      "shipping",
-      "dispensed",
-      "received",
-      "completed",
-    ];
+    // นับเฉพาะถุงที่ยังอยู่ระหว่างขนส่งจริง
+    const allowedStatuses = ["shipping", "dispensed"];
     if (!allowedStatuses.includes(status)) return total;
 
     const approvedQty = Number(
@@ -1254,7 +1848,7 @@ th { background:#f3f4f6; }
   };
 
   const handleRejectRequest = (requestId, reason) => {
-    fetch(`${apiBaseUrl}/api/BloodBank/requests/reject/${requestId}`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/requests/reject/${requestId}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason: reason }),
@@ -1268,7 +1862,7 @@ th { background:#f3f4f6; }
   };
 
   const handleCommunityCancelRequest = (requestId, reason) => {
-    fetch(`${apiBaseUrl}/api/BloodBank/requests/cancel/${requestId}`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/requests/cancel/${requestId}`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reason: reason }),
@@ -1315,9 +1909,7 @@ th { background:#f3f4f6; }
     );
 
     setApprovedQtyInput(
-      mode === "outstanding"
-        ? Math.max(1, outstandingAmount)
-        : requestAmount,
+      mode === "outstanding" ? Math.max(1, outstandingAmount) : requestAmount,
     );
     setOutstandingRemark("");
 
@@ -1344,13 +1936,182 @@ th { background:#f3f4f6; }
 
   const unreadMessageCount = unreadNotificationCount;
 
+  // ---------- Bottom tabs: filter first, paginate second ----------
+  const getRowStatus = (row) =>
+    String(row?.status ?? row?.Status ?? "")
+      .trim()
+      .toLowerCase();
+  const getRowHospitalId = (row) =>
+    row?.hospitalId ??
+    row?.HospitalId ??
+    row?.requestingHospitalId ??
+    row?.RequestingHospitalId;
+  const getRowPatientName = (row) =>
+    String(row?.patientName ?? row?.PatientName ?? "").toLowerCase();
+  const getRowDate = (row, kind) => {
+    const keys =
+      kind === "cancelled"
+        ? [
+            "cancelledAt",
+            "CancelledAt",
+            "rejectedAt",
+            "RejectedAt",
+            "updatedAt",
+            "UpdatedAt",
+            "createdAt",
+            "CreatedAt",
+            "requestedAt",
+            "RequestedAt",
+          ]
+        : [
+            "receivedDate",
+            "ReceivedDate",
+            "shippingDate",
+            "ShippingDate",
+            "approvedDate",
+            "ApprovedDate",
+            "updatedAt",
+            "UpdatedAt",
+            "createdAt",
+            "CreatedAt",
+            "requestedAt",
+            "RequestedAt",
+          ];
+    for (const key of keys) if (row?.[key]) return row[key];
+    return null;
+  };
+  const matchesDateRange = (row, from, to, kind) => {
+    if (!from && !to) return true;
+    const raw = getRowDate(row, kind);
+    if (!raw) return false;
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return false;
+    const day = date.toISOString().slice(0, 10);
+    return (!from || day >= from) && (!to || day <= to);
+  };
+
+  const filteredTrackingItems = historyLogistics.filter((item) => {
+    const status = getRowStatus(item);
+    if (
+      ![
+        "approved",
+        "shipping",
+        "dispensed",
+        "received",
+        "outstanding",
+      ].includes(status)
+    )
+      return false;
+    if (
+      trackingSearch.trim() &&
+      !getRowPatientName(item).includes(trackingSearch.trim().toLowerCase())
+    )
+      return false;
+    const hospitalId = getRowHospitalId(item);
+    if (
+      trackingHospital !== "all" &&
+      String(hospitalId) !== String(trackingHospital)
+    )
+      return false;
+    return matchesDateRange(item, trackingDateFrom, trackingDateTo, "tracking");
+  });
+  const filteredCompletedItems = historyLogistics.filter((item) => {
+    // ใช้สถานะ Completed จาก Backend เป็นแหล่งอ้างอิงว่าขนส่งสำเร็จแล้ว
+    if (getRowStatus(item) !== "completed") return false;
+    if (
+      trackingSearch.trim() &&
+      !getRowPatientName(item).includes(trackingSearch.trim().toLowerCase())
+    )
+      return false;
+    const hospitalId = getRowHospitalId(item);
+    if (
+      trackingHospital !== "all" &&
+      String(hospitalId) !== String(trackingHospital)
+    )
+      return false;
+    return matchesDateRange(item, trackingDateFrom, trackingDateTo, "tracking");
+  });
+  const filteredOutstandingItems = sortedPendingRequests.filter((row) => {
+    const outstandingQty = Number(
+      row?.outstandingQuantity ?? row?.OutstandingQuantity ?? 0,
+    );
+    if (outstandingQty <= 0) return false;
+    if (
+      outstandingSearch.trim() &&
+      !getRowPatientName(row).includes(outstandingSearch.trim().toLowerCase())
+    )
+      return false;
+    const hospitalId = row?.requestingHospitalId ?? row?.RequestingHospitalId;
+    if (
+      outstandingHospital !== "all" &&
+      String(hospitalId) !== String(outstandingHospital)
+    )
+      return false;
+    const product = String(
+      row?.productCode ?? row?.ProductCode ?? "",
+    ).toUpperCase();
+    if (
+      outstandingProduct !== "all" &&
+      product !== String(outstandingProduct).toUpperCase()
+    )
+      return false;
+    const bloodGroup = String(
+      row?.bloodType ?? row?.BloodType ?? "",
+    ).toUpperCase();
+    if (
+      outstandingBloodGroup !== "all" &&
+      !bloodGroup.includes(outstandingBloodGroup)
+    )
+      return false;
+    return true;
+  });
+  const filteredCancelledItems = requests.filter((row) => {
+    if (!["rejected", "cancelled"].includes(getRowStatus(row))) return false;
+    const hospitalId = row?.requestingHospitalId ?? row?.RequestingHospitalId;
+    if (
+      cancelHospital !== "all" &&
+      String(hospitalId) !== String(cancelHospital)
+    )
+      return false;
+    return matchesDateRange(row, cancelDateFrom, cancelDateTo, "cancelled");
+  });
+
+  const paginatedTrackingItems = filteredTrackingItems.slice(
+    (trackingPage - 1) * bottomTabPageSize,
+    trackingPage * bottomTabPageSize,
+  );
+  const paginatedCompletedItems = filteredCompletedItems.slice(
+    (completedPage - 1) * bottomTabPageSize,
+    completedPage * bottomTabPageSize,
+  );
+  const paginatedOutstandingItems = filteredOutstandingItems.slice(
+    (outstandingPage - 1) * bottomTabPageSize,
+    outstandingPage * bottomTabPageSize,
+  );
+  const paginatedCancelledItems = filteredCancelledItems.slice(
+    (cancelPage - 1) * bottomTabPageSize,
+    cancelPage * bottomTabPageSize,
+  );
+  const trackingTotalPages = Math.ceil(
+    filteredTrackingItems.length / bottomTabPageSize,
+  );
+  const completedTotalPages = Math.ceil(
+    filteredCompletedItems.length / bottomTabPageSize,
+  );
+  const outstandingTotalPages = Math.ceil(
+    filteredOutstandingItems.length / bottomTabPageSize,
+  );
+  const cancelTotalPages = Math.ceil(
+    filteredCancelledItems.length / bottomTabPageSize,
+  );
+
   const handleOpenNotification = async (notification) => {
     const notificationId = notification?.id ?? notification?.Id;
     const requestId = notification?.referenceId ?? notification?.ReferenceId;
 
     if (!notification?.isRead && !notification?.IsRead && notificationId) {
       try {
-        await fetch(
+        await apiFetch(
           `${apiBaseUrl}/api/BloodBank/notifications/read/${notificationId}`,
           { method: "PUT" },
         );
@@ -1368,7 +2129,12 @@ th { background:#f3f4f6; }
             : item;
         }),
       );
-      setUnreadNotificationCount((prev) => Math.max(0, prev - (notification?.isRead || notification?.IsRead ? 0 : 1)));
+      setUnreadNotificationCount((prev) =>
+        Math.max(
+          0,
+          prev - (notification?.isRead || notification?.IsRead ? 0 : 1),
+        ),
+      );
     }
 
     if (requestId) {
@@ -1383,6 +2149,253 @@ th { background:#f3f4f6; }
 
   return (
     <div className="tab-core">
+      <style>{`
+        .dashboard-date-range { flex-wrap: wrap; }
+        .dashboard-date-input { display: block; }
+        @media (max-width: 600px) {
+          .dashboard-date-range {
+            width: 100%;
+            align-items: center;
+            row-gap: 8px;
+          }
+          .dashboard-date-input {
+            width: min(140px, 100%);
+            max-width: 100%;
+          }
+        }
+      `}</style>
+      <style>{`
+        @keyframes crhrbuNewRequestPulse {
+          0%, 100% { box-shadow: inset 4px 0 0 #dc2626; }
+          50% { box-shadow: inset 4px 0 0 #fca5a5; }
+        }
+        .crhrbu-new-request-row { animation: crhrbuNewRequestPulse 1.8s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) { .crhrbu-new-request-row { animation: none; box-shadow: inset 4px 0 0 #dc2626; } }
+
+        /* Responsive-only rules for the existing Dashboard layout and dialogs. */
+        .tab-core { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+        .tab-core > * { min-width: 0; }
+        .tab-core table.modern-white-table { max-width: 100%; }
+        .tab-core input, .tab-core select, .tab-core textarea, .tab-core button { max-width: 100%; box-sizing: border-box; }
+
+        @media (max-width: 1024px) {
+          .tab-core [style*="width: 900px"],
+          .tab-core [style*="width: 850px"],
+          .tab-core [style*="width: 700px"],
+          .tab-core [style*="width: 650px"],
+          .tab-core [style*="width: 550px"],
+          .tab-core [style*="width: 460px"],
+          .tab-core [style*="width: 400px"] {
+            width: calc(100vw - 40px) !important;
+            max-width: calc(100vw - 40px) !important;
+          }
+          .tab-core [style*="grid-template-columns: 350px 1fr"] {
+            grid-template-columns: minmax(220px, 0.85fr) minmax(0, 1.15fr) !important;
+          }
+          .tab-core [style*="grid-template-columns: repeat(4, 1fr)"] {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          }
+          .tab-core [style*="grid-template-columns: repeat(auto-fill, minmax(330px, 1fr))"] {
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)) !important;
+          }
+          .tab-core [style*="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr))"] {
+            grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)) !important;
+          }
+        }
+
+        @media (max-width: 640px) {
+          .tab-core [style*="width: 900px"],
+          .tab-core [style*="width: 850px"],
+          .tab-core [style*="width: 700px"],
+          .tab-core [style*="width: 650px"],
+          .tab-core [style*="width: 550px"],
+          .tab-core [style*="width: 460px"],
+          .tab-core [style*="width: 400px"] {
+            width: calc(100vw - 20px) !important;
+            max-width: calc(100vw - 20px) !important;
+            max-height: calc(100dvh - 20px) !important;
+            padding: 16px !important;
+            border-radius: 12px !important;
+          }
+          .tab-core [style*="grid-template-columns: 350px 1fr"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+            height: auto !important;
+            max-height: calc(100dvh - 150px) !important;
+            overflow-y: auto !important;
+          }
+          .tab-core [style*="grid-template-columns: repeat(4, 1fr)"],
+          .tab-core [style*="grid-template-columns: 1fr 1fr"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+          .tab-core [style*="grid-template-columns: repeat(auto-fill, minmax(330px, 1fr))"],
+          .tab-core [style*="grid-template-columns: repeat(auto-fit, minmax(280px, 1fr))"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+          .tab-core [style*="height: 100vh"] {
+            height: 100dvh !important;
+            min-height: 100svh !important;
+          }
+        }
+      `}</style>
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          alignItems: "center",
+          gap: 8,
+          marginBottom: 8,
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setShowReleaseNotes((v) => !v)}
+          aria-expanded={showReleaseNotes}
+          style={{
+            border: "1px solid #cbd5e1",
+            background: "#fff",
+            color: "#475569",
+            borderRadius: 999,
+            padding: "4px 10px",
+            fontSize: 11,
+            fontWeight: 700,
+            cursor: "pointer",
+          }}
+        >
+          CRHRBU Dashboard v1.2.0 · มีอะไรใหม่
+        </button>
+      </div>
+      {showReleaseNotes && (
+        <div
+          style={{
+            marginBottom: 12,
+            padding: "10px 14px",
+            border: "1px solid #dbeafe",
+            background: "#f8fbff",
+            borderRadius: 8,
+            color: "#334155",
+            fontSize: 12,
+          }}
+        >
+          <strong>รายการเปลี่ยนแปลง v1.2.0</strong>
+          <ul style={{ margin: "6px 0 0", paddingLeft: 20 }}>
+            <li>
+              เน้นคำขอใหม่ที่เพิ่งเข้ามาด้วยป้าย NEW และแถบกะพริบแบบนุ่มนวล
+            </li>
+            <li>เพิ่มการเรียงคำขอจากใหม่ไปเก่า โดยยังคง FIFO จากเก่าไปใหม่</li>
+            <li>ปรับสีป้ายหมู่เลือด A ฟ้า, B เหลือง, AB ชมพู และ O ขาว</li>
+            <li>
+              แสดง NEW จากเวลา CreatedAt
+              เพื่อให้บัญชีผู้ใช้อื่นเห็นคำขอใหม่ตรงกัน
+            </li>
+            <li>
+              แสดง Notification เฉพาะบัญชีที่เข้าสู่ระบบ
+              และเพิ่มปุ่มรับทราบในรายละเอียดข้อความ
+            </li>
+          </ul>
+        </div>
+      )}
+
+      {/* 📢 แถบประกาศแลกเปลี่ยนเลือดเมื่อมีประกาศที่ยังมีผลอยู่ */}
+      {exchangeAnnouncement && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="dashboard-exchange-announcement-banner"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: "12px",
+            background: "linear-gradient(90deg, #fffbeb 0%, #fef3c7 100%)",
+            border: "1px solid #fcd34d",
+            borderLeft: "5px solid #f59e0b",
+            borderRadius: "8px",
+            padding: "12px 16px",
+            marginBottom: "16px",
+            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
+            fontSize: "14px",
+            color: "#92400e",
+            flexWrap: "wrap",
+          }}
+        >
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              gap: "10px",
+              flex: 1,
+              minWidth: "260px",
+            }}
+          >
+            <span
+              style={{
+                display: "inline-flex",
+                color: "#d97706",
+                flexShrink: 0,
+              }}
+            >
+              <Icon name="warning" size={20} />
+            </span>
+            <span style={{ lineHeight: 1.6, fontWeight: 500 }}>
+              ขณะนี้มีการประกาศแลกเปลี่ยนเลือด โดยถุงที่จะหมดอายุเร็วที่สุดคือ หมู่{" "}
+              {exchangeAnnouncement.bloodGroup} หมดอายุวันที่{" "}
+              {exchangeAnnouncement.formattedExpiryDate} กรุณาอ่านรายละเอียดเพิ่มเติมที่
+              {typeof setCurrentTab === "function" ? (
+                <button
+                  type="button"
+                  onClick={() => setCurrentTab("inventory")}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    padding: "0 4px",
+                    margin: 0,
+                    font: "inherit",
+                    color: "#b45309",
+                    textDecoration: "underline",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                    display: "inline",
+                  }}
+                >
+                  หน้ากระดานแลกเปลี่ยนหมู่เลือด
+                </button>
+              ) : (
+                "หน้ากระดานแลกเปลี่ยนหมู่เลือด"
+              )}
+            </span>
+          </div>
+          {typeof setCurrentTab === "function" && (
+            <button
+              type="button"
+              onClick={() => setCurrentTab("inventory")}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+                background: "#f59e0b",
+                color: "#ffffff",
+                border: "none",
+                padding: "7px 14px",
+                borderRadius: "6px",
+                fontWeight: 600,
+                fontSize: "13px",
+                cursor: "pointer",
+                flexShrink: 0,
+                transition: "background 0.15s ease-in-out",
+              }}
+              onMouseEnter={(e) =>
+                (e.currentTarget.style.background = "#d97706")
+              }
+              onMouseLeave={(e) =>
+                (e.currentTarget.style.background = "#f59e0b")
+              }
+            >
+              <Icon name="package" size={15} /> ไปยังกระดานแลกเปลี่ยน
+            </button>
+          )}
+        </div>
+      )}
+
       <SummaryCards
         requests={requests}
         totalRequestsCount={totalRequestsCount}
@@ -1408,7 +2421,16 @@ th { background:#f3f4f6; }
             fontWeight: "bold",
           }}
         >
-          🩸 ปริมาณโลหิตสำรองรวมสะสม เครือข่ายจังหวัดเชียงราย
+          <Icon
+            name="bloodDrop"
+            size={18}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "6px",
+            }}
+          />
+          ปริมาณโลหิตสำรองรวมสะสม เครือข่ายจังหวัดเชียงราย
         </h2>
         <div
           style={{
@@ -1441,7 +2463,33 @@ th { background:#f3f4f6; }
             }}
             title={soundEnabled ? "ปิดเสียงแจ้งเตือน" : "เปิดเสียงแจ้งเตือน"}
           >
-            {soundEnabled ? "🔔 เปิดเสียงเตือน" : "🔕 ปิดเสียงเตือน"}
+            {soundEnabled ? (
+              <>
+                <Icon
+                  name="bell"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                เปิดเสียงเตือน
+              </>
+            ) : (
+              <>
+                <Icon
+                  name="bellOff"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                ปิดเสียงเตือน
+              </>
+            )}
           </button>
 
           <button
@@ -1458,7 +2506,16 @@ th { background:#f3f4f6; }
               boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
             }}
           >
-            📝 อัปเดตคลังเลือดของฉัน
+            <Icon
+              name="note"
+              size={17}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "6px",
+              }}
+            />
+            อัปเดตคลังเลือดของฉัน
           </button>
           {user?.role === "HUB_ADMIN" && (
             <button
@@ -1499,7 +2556,16 @@ th { background:#f3f4f6; }
             }}
             title="ดึงข้อมูลล่าสุดจากฐานข้อมูล"
           >
-            🔄 รีเฟรชข้อมูล
+            <Icon
+              name="refresh"
+              size={17}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "6px",
+              }}
+            />
+            รีเฟรชข้อมูล
           </button>
           <button
             onClick={() => setIsModalOpen(true)}
@@ -1514,7 +2580,16 @@ th { background:#f3f4f6; }
               fontWeight: "500",
             }}
           >
-            👁️ ตั้งค่ามุมมองแดชบอร์ด
+            <Icon
+              name="eye"
+              size={17}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "6px",
+              }}
+            />
+            ตั้งค่ามุมมองแดชบอร์ด
           </button>
         </div>
       </div>
@@ -1617,7 +2692,16 @@ th { background:#f3f4f6; }
                         marginBottom: "6px",
                       }}
                     >
-                      🩸 {pName}
+                      <Icon
+                        name="bloodDrop"
+                        size={15}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      {pName}
                     </div>
 
                     <div
@@ -1845,14 +2929,32 @@ th { background:#f3f4f6; }
                   boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
                 }}
               >
-                📥 ข้อความ{" "}
+                <Icon
+                  name="inbox"
+                  size={17}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                ข้อความ{" "}
                 {unreadMessageCount > 0 ? `(${unreadMessageCount})` : ""}
               </button>
             </div>
             <div
               style={{ fontSize: "12px", color: "#64748b", marginTop: "4px" }}
             >
-              📅 วันนี้{" "}
+              <Icon
+                name="calendar"
+                size={14}
+                style={{
+                  display: "inline-block",
+                  verticalAlign: "middle",
+                  marginRight: "4px",
+                }}
+              />
+              วันนี้{" "}
               {currentTime.toLocaleDateString("th-TH", {
                 year: "numeric",
                 month: "long",
@@ -1892,7 +2994,16 @@ th { background:#f3f4f6; }
                 }}
               >
                 <span>
-                  📥 Blood Message Center (ยังไม่เปิดอ่าน {unreadMessageCount}{" "}
+                  <Icon
+                    name="inbox"
+                    size={18}
+                    style={{
+                      display: "inline-block",
+                      verticalAlign: "middle",
+                      marginRight: "6px",
+                    }}
+                  />
+                  Blood Message Center (ยังไม่เปิดอ่าน {unreadMessageCount}{" "}
                   ข้อความ)
                 </span>
                 <button
@@ -1926,11 +3037,17 @@ th { background:#f3f4f6; }
                   }}
                 >
                   {notifications.slice(0, 12).map((notification, idx) => {
-                    const notificationId = notification?.id ?? notification?.Id ?? idx;
-                    const isRead = Boolean(notification?.isRead ?? notification?.IsRead);
-                    const title = notification?.title ?? notification?.Title ?? "แจ้งเตือน";
-                    const message = notification?.message ?? notification?.Message ?? "";
-                    const createdAt = notification?.createdAt ?? notification?.CreatedAt;
+                    const notificationId =
+                      notification?.id ?? notification?.Id ?? idx;
+                    const isRead = Boolean(
+                      notification?.isRead ?? notification?.IsRead,
+                    );
+                    const title =
+                      notification?.title ?? notification?.Title ?? "แจ้งเตือน";
+                    const message =
+                      notification?.message ?? notification?.Message ?? "";
+                    const createdAt =
+                      notification?.createdAt ?? notification?.CreatedAt;
                     return (
                       <div
                         key={`notification-${notificationId}`}
@@ -1940,7 +3057,9 @@ th { background:#f3f4f6; }
                           borderBottom: "1px solid #e2e8f0",
                           cursor: "pointer",
                           background: isRead ? "#fff" : "#eff6ff",
-                          borderLeft: isRead ? "4px solid transparent" : "4px solid #2563eb",
+                          borderLeft: isRead
+                            ? "4px solid transparent"
+                            : "4px solid #2563eb",
                         }}
                       >
                         <div
@@ -1959,7 +3078,18 @@ th { background:#f3f4f6; }
                               color: "#0f172a",
                             }}
                           >
-                            {isRead ? "" : "🔵 "}{title}
+                            {!isRead && (
+                              <Icon
+                                name="dot"
+                                size={9}
+                                style={{
+                                  display: "inline-block",
+                                  verticalAlign: "middle",
+                                  marginRight: "6px",
+                                }}
+                              />
+                            )}
+                            {title}
                           </span>
                           {!isRead && (
                             <span
@@ -1990,7 +3120,13 @@ th { background:#f3f4f6; }
                           {message}
                         </div>
                         {createdAt && (
-                          <div style={{ fontSize: "9px", color: "#94a3b8", marginTop: "4px" }}>
+                          <div
+                            style={{
+                              fontSize: "9px",
+                              color: "#94a3b8",
+                              marginTop: "4px",
+                            }}
+                          >
                             {new Date(createdAt).toLocaleString("th-TH")}
                           </div>
                         )}
@@ -2064,7 +3200,7 @@ th { background:#f3f4f6; }
                             );
                             if (apiBaseUrl && uId) {
                               try {
-                                await fetch(
+                                await apiFetch(
                                   `${apiBaseUrl}/api/BloodBank/requests/mark-read`,
                                   {
                                     method: "POST",
@@ -2291,7 +3427,16 @@ th { background:#f3f4f6; }
                         fontSize: "13px",
                       }}
                     >
-                      👈 คลิกเลือกข้อความจากรายการด้านซ้ายเพื่อดูรายละเอียด
+                      <Icon
+                        name="arrowLeft"
+                        size={15}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "5px",
+                        }}
+                      />
+                      คลิกเลือกข้อความจากรายการด้านซ้ายเพื่อดูรายละเอียด
                     </div>
                   )}
 
@@ -2332,7 +3477,75 @@ th { background:#f3f4f6; }
                     </button>
 
                     {selectedMessageItem && user?.role === "HUB_ADMIN" && (
-                      <div style={{ display: "flex", gap: "10px" }}>
+                      <div
+                        style={{
+                          display: "flex",
+                          gap: "10px",
+                          flexWrap: "wrap",
+                          justifyContent: "flex-end",
+                        }}
+                      >
+                        {["submitted", "pending"].includes(
+                          String(
+                            selectedMessageItem.status ||
+                              selectedMessageItem.Status ||
+                              "",
+                          ).toLowerCase(),
+                        ) && (
+                          <button
+                            onClick={async () => {
+                              const reqId =
+                                selectedMessageItem.id ||
+                                selectedMessageItem.Id;
+                              try {
+                                const response = await apiFetch(
+                                  `${apiBaseUrl}/api/BloodBank/requests/acknowledge/${reqId}?userId=${uId}`,
+                                  { method: "PUT" },
+                                );
+                                if (!response.ok) {
+                                  const detail = await response
+                                    .text()
+                                    .catch(() => "");
+                                  throw new Error(
+                                    detail || "ไม่สามารถรับทราบคำขอได้",
+                                  );
+                                }
+                                setSelectedMessageItem((current) =>
+                                  current
+                                    ? {
+                                        ...current,
+                                        status: "Acknowledged",
+                                        Status: "Acknowledged",
+                                      }
+                                    : current,
+                                );
+                                showToast("รับทราบคำขอเรียบร้อยแล้ว");
+                                if (soundEnabled)
+                                  playNotificationSound("approved");
+                                setForceUpdateTick((value) => value + 1);
+                                if (typeof onRefreshHospitals === "function")
+                                  onRefreshHospitals();
+                              } catch (err) {
+                                showToast(
+                                  err?.message || "ไม่สามารถรับทราบคำขอได้",
+                                );
+                              }
+                            }}
+                            style={{
+                              height: "36px",
+                              padding: "0 14px",
+                              background: "#0284c7",
+                              color: "#fff",
+                              border: "none",
+                              borderRadius: "6px",
+                              fontWeight: "bold",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                            }}
+                          >
+                            รับทราบคำขอ
+                          </button>
+                        )}
                         <button
                           onClick={() => {
                             setReadMessageIds((prev) =>
@@ -2398,193 +3611,477 @@ th { background:#f3f4f6; }
 
         <div
           style={{
-            background: "#ffffff",
-            padding: "14px 18px",
-            borderRadius: "12px",
-            border: "1px solid #e2e8f0",
-            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
             display: "flex",
+            justifyContent: "flex-end",
             alignItems: "center",
-            justifyContent: "space-between",
-            gap: "12px",
-            flexWrap: "wrap",
+            gap: "10px",
+            marginBottom: showRequestFilters ? "10px" : "14px",
           }}
         >
-          <div
+          <button
+            type="button"
+            aria-expanded={showRequestFilters}
+            onClick={() => setShowRequestFilters((visible) => !visible)}
             style={{
-              display: "flex",
+              display: "inline-flex",
               alignItems: "center",
-              gap: "10px",
-              flexWrap: "wrap",
-              flex: 1,
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => {
-                setSearchPatient("");
-                setFilterHospital("all");
-                setFilterStatus("all");
-                setOnlyHasDonor(false);
-                setOnlyEmergency(false);
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "8px",
-                fontSize: "11px",
-                fontWeight: "600",
-                cursor: "pointer",
-                border: "1px solid #cbd5e1",
-                background: "#f1f5f9",
-                color: "#475569",
-              }}
-            >
-              ❌ Clear Filter
-            </button>
-
-            <input
-              type="text"
-              placeholder="🔍 ค้นหาผู้ป่วย..."
-              value={searchPatient}
-              onChange={(e) => setSearchPatient(e.target.value)}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "8px",
-                border: "1px solid #cbd5e1",
-                fontSize: "13px",
-                width: "180px",
-                outline: "none",
-                backgroundColor: "#f8fafc",
-              }}
-            />
-
-            <select
-              value={filterHospital}
-              onChange={(e) => setFilterHospital(e.target.value)}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "8px",
-                fontSize: "13px",
-                border: "1px solid #cbd5e1",
-                backgroundColor: "#f8fafc",
-                color: "#334155",
-                fontWeight: "500",
-                cursor: "pointer",
-                outline: "none",
-              }}
-            >
-              <option value="all">🏥 รพ. ทั้งหมด</option>
-              {hospitals.map((h) => {
-                const hId = h.hospitalId || h.id || h.HospitalId;
-                const hName = h.name || h.hospitalName || h.HospitalName;
-                return (
-                  <option key={hId} value={hId}>
-                    {hName}
-                  </option>
-                );
-              })}
-            </select>
-
-            <select
-              value={filterStatus}
-              onChange={(e) => {
-                setFilterStatus(e.target.value);
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "8px",
-                fontSize: "13px",
-                border: "1px solid #cbd5e1",
-                backgroundColor: "#f8fafc",
-                color: "#334155",
-                fontWeight: "600",
-                cursor: "pointer",
-                outline: "none",
-              }}
-            >
-              <option value="all">📋 สถานะ: ทั้งหมด</option>
-              <option value="pending">⏳ รอจ่าย</option>
-              <option value="approved">✅ อนุมัติแล้ว</option>
-              <option value="shipping">🚚 กำลังขนส่ง</option>
-              <option value="rejected">❌ ปฏิเสธ</option>
-              <option value="outstanding">⚠️ ค้างจ่าย</option>
-              <option value="expired">⌛ หมดอายุ (Expired)</option>
-            </select>
-
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              style={{
-                padding: "8px 12px",
-                borderRadius: "8px",
-                border: "1px solid #cbd5e1",
-                background: "#f8fafc",
-                fontWeight: "600",
-                color: "#334155",
-                cursor: "pointer",
-              }}
-            >
-              <option value="urgency">🚨 ความเร่งด่วน</option>
-              <option value="time">⏱️ FIFO</option>
-              <option value="hb">🩸 Hb วิกฤต</option>
-            </select>
-          </div>
-
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
+              justifyContent: "center",
               gap: "8px",
-              flexWrap: "wrap",
+              padding: "9px 15px",
+              borderRadius: "9px",
+              border: showRequestFilters
+                ? "1px solid #2563eb"
+                : "1px solid #cbd5e1",
+              background: showRequestFilters ? "#eff6ff" : "#ffffff",
+              color: showRequestFilters ? "#1d4ed8" : "#334155",
+              fontSize: "12px",
+              fontWeight: 700,
+              cursor: "pointer",
+              boxShadow: "0 1px 2px rgba(15, 23, 42, 0.04)",
             }}
           >
-            <button
-              type="button"
-              onClick={() => {
-                setOnlyHasDonor(!onlyHasDonor);
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "8px 14px",
-                borderRadius: "20px",
-                fontSize: "12px",
-                fontWeight: "600",
-                cursor: "pointer",
-                border: onlyHasDonor
-                  ? "1px solid #2563eb"
-                  : "1px solid #cbd5e1",
-                background: onlyHasDonor ? "#eff6ff" : "#ffffff",
-                color: onlyHasDonor ? "#1d4ed8" : "#64748b",
-              }}
-            >
-              👨 ญาติบริจาค {onlyHasDonor && "✓"}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setOnlyEmergency(!onlyEmergency);
-                setCurrentPage(1);
-              }}
-              style={{
-                padding: "8px 14px",
-                borderRadius: "20px",
-                fontSize: "12px",
-                fontWeight: "600",
-                cursor: "pointer",
-                border: onlyEmergency
-                  ? "1px solid #dc2626"
-                  : "1px solid #cbd5e1",
-                background: onlyEmergency ? "#fff5f5" : "#ffffff",
-                color: onlyEmergency ? "#b91c1c" : "#64748b",
-              }}
-            >
-              🚨 ด่วนมาก {onlyEmergency && "✓"}
-            </button>
-          </div>
+            <span aria-hidden="true">⚙️</span>
+            {showRequestFilters ? "ซ่อนตัวกรอง" : "ตัวกรอง"}
+            {(() => {
+              const activeCount = [
+                searchPatient.trim() !== "",
+                filterHospital !== "all",
+                filterStatus !== "all",
+                requestDateFrom !== "",
+                requestDateTo !== "",
+                onlyHasDonor,
+                onlyEmergency,
+              ].filter(Boolean).length;
+              return activeCount > 0 ? (
+                <span
+                  style={{
+                    minWidth: "18px",
+                    height: "18px",
+                    padding: "0 5px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    borderRadius: "999px",
+                    background: "#2563eb",
+                    color: "#ffffff",
+                    fontSize: "10px",
+                  }}
+                >
+                  {activeCount}
+                </span>
+              ) : null;
+            })()}
+            <span aria-hidden="true">{showRequestFilters ? "▴" : "▾"}</span>
+          </button>
         </div>
+
+        {showRequestFilters && (
+          <div
+            style={{
+              background: "#ffffff",
+              padding: "18px 20px",
+              borderRadius: "12px",
+              border: "1px solid #e2e8f0",
+              boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "16px",
+              marginBottom: "14px",
+            }}
+          >
+            {/* Row 1: patient search */}
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "7px",
+                maxWidth: "520px",
+                width: "100%",
+              }}
+            >
+              <label
+                htmlFor="request-patient-search"
+                style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}
+              >
+                🔎 ค้นหาผู้ป่วย
+              </label>
+              <input
+                id="request-patient-search"
+                type="text"
+                placeholder="ค้นหาชื่อผู้ป่วย / รหัสคำขอ..."
+                value={searchPatient}
+                onChange={(e) => setSearchPatient(e.target.value)}
+                style={{
+                  boxSizing: "border-box",
+                  width: "100%",
+                  minHeight: "40px",
+                  padding: "9px 12px",
+                  borderRadius: "8px",
+                  border: "1px solid #cbd5e1",
+                  fontSize: "13px",
+                  outline: "none",
+                  backgroundColor: "#f8fafc",
+                  color: "#334155",
+                }}
+              />
+            </div>
+
+            {/* Row 2: hospital, status and sorting */}
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "repeat(auto-fit, minmax(210px, 1fr))",
+                gap: "12px",
+                alignItems: "end",
+              }}
+            >
+              <div
+                style={{ display: "flex", flexDirection: "column", gap: "7px" }}
+              >
+                <label
+                  htmlFor="request-hospital-filter"
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    color: "#334155",
+                  }}
+                >
+                  🏥 โรงพยาบาล
+                </label>
+                <select
+                  id="request-hospital-filter"
+                  value={filterHospital}
+                  onChange={(e) => setFilterHospital(e.target.value)}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    minHeight: "40px",
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    fontSize: "13px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#f8fafc",
+                    color: "#334155",
+                    fontWeight: 500,
+                    cursor: "pointer",
+                    outline: "none",
+                  }}
+                >
+                  <option value="all">โรงพยาบาลทั้งหมด</option>
+                  {hospitals.map((h) => {
+                    const hId = h.hospitalId || h.id || h.HospitalId;
+                    const hName = h.name || h.hospitalName || h.HospitalName;
+                    return (
+                      <option key={hId} value={hId}>
+                        {hName}
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              <div
+                style={{ display: "flex", flexDirection: "column", gap: "7px" }}
+              >
+                <label
+                  htmlFor="request-status-filter"
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    color: "#334155",
+                  }}
+                >
+                  📋 สถานะ
+                </label>
+                <select
+                  id="request-status-filter"
+                  value={filterStatus}
+                  onChange={(e) => {
+                    setFilterStatus(e.target.value);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    minHeight: "40px",
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    fontSize: "13px",
+                    border: "1px solid #cbd5e1",
+                    backgroundColor: "#f8fafc",
+                    color: "#334155",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    outline: "none",
+                  }}
+                >
+                  <option value="all">สถานะทั้งหมด</option>
+                  <option value="pending">⏳ รอจ่าย</option>
+                  <option value="approved">✅ อนุมัติแล้ว</option>
+                  <option value="shipping">🚚 กำลังขนส่ง</option>
+                  <option value="rejected">❌ ปฏิเสธ</option>
+                  <option value="outstanding">⚠️ ค้างจ่าย</option>
+                  <option value="expired">⌛ หมดอายุ (Expired)</option>
+                </select>
+              </div>
+
+              <div
+                style={{ display: "flex", flexDirection: "column", gap: "7px" }}
+              >
+                <label
+                  htmlFor="request-sort-filter"
+                  style={{
+                    fontSize: "12px",
+                    fontWeight: 700,
+                    color: "#334155",
+                  }}
+                >
+                  ↕️ เรียงลำดับ
+                </label>
+                <select
+                  id="request-sort-filter"
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value)}
+                  style={{
+                    width: "100%",
+                    boxSizing: "border-box",
+                    minHeight: "40px",
+                    padding: "9px 12px",
+                    borderRadius: "8px",
+                    border: "1px solid #cbd5e1",
+                    fontSize: "13px",
+                    background: "#f8fafc",
+                    fontWeight: 600,
+                    color: "#334155",
+                    cursor: "pointer",
+                  }}
+                >
+                  <option value="urgency">ความเร่งด่วน</option>
+                  <option value="oldest-first">
+                    เก่าที่สุด → ใหม่ที่สุด (FIFO)
+                  </option>
+                  <option value="newest-first">ใหม่ที่สุด → เก่าที่สุด</option>
+                  <option value="hb">Hb วิกฤต</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Row 3: request date range */}
+            <div
+              style={{ display: "flex", flexDirection: "column", gap: "8px" }}
+            >
+              <div
+                style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}
+              >
+                📅 ช่วงวันที่ขอเลือด
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "5px",
+                    width: "min(100%, 220px)",
+                  }}
+                >
+                  <label
+                    htmlFor="request-date-from"
+                    style={{ fontSize: "11px", color: "#64748b" }}
+                  >
+                    วันที่เริ่มต้น
+                  </label>
+                  <input
+                    id="request-date-from"
+                    type="date"
+                    aria-label="วันที่ขอเลือดเริ่มต้น"
+                    value={requestDateFrom}
+                    max={requestDateTo || undefined}
+                    onChange={(e) => {
+                      setRequestDateFrom(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      boxSizing: "border-box",
+                      width: "100%",
+                      minHeight: "40px",
+                      padding: "9px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                      backgroundColor: "#f8fafc",
+                      color: "#334155",
+                    }}
+                  />
+                </div>
+                <span
+                  style={{
+                    color: "#64748b",
+                    fontSize: "12px",
+                    paddingTop: "17px",
+                  }}
+                >
+                  ถึง
+                </span>
+                <div
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "5px",
+                    width: "min(100%, 220px)",
+                  }}
+                >
+                  <label
+                    htmlFor="request-date-to"
+                    style={{ fontSize: "11px", color: "#64748b" }}
+                  >
+                    วันที่สิ้นสุด
+                  </label>
+                  <input
+                    id="request-date-to"
+                    type="date"
+                    aria-label="วันที่ขอเลือดสิ้นสุด"
+                    value={requestDateTo}
+                    min={requestDateFrom || undefined}
+                    onChange={(e) => {
+                      setRequestDateTo(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    style={{
+                      boxSizing: "border-box",
+                      width: "100%",
+                      minHeight: "40px",
+                      padding: "9px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "13px",
+                      backgroundColor: "#f8fafc",
+                      color: "#334155",
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Row 4: quick filters and clear */}
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                flexWrap: "wrap",
+                borderTop: "1px solid #f1f5f9",
+                paddingTop: "14px",
+              }}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  flexWrap: "wrap",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyHasDonor(!onlyHasDonor);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    padding: "9px 14px",
+                    minHeight: "38px",
+                    borderRadius: "999px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    border: onlyHasDonor
+                      ? "1px solid #2563eb"
+                      : "1px solid #cbd5e1",
+                    background: onlyHasDonor ? "#eff6ff" : "#ffffff",
+                    color: onlyHasDonor ? "#1d4ed8" : "#475569",
+                  }}
+                >
+                  <Icon
+                    name="family"
+                    size={16}
+                    style={{
+                      display: "inline-block",
+                      verticalAlign: "middle",
+                      marginRight: "5px",
+                    }}
+                  />
+                  ญาติบริจาค {onlyHasDonor && "✓"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOnlyEmergency(!onlyEmergency);
+                    setCurrentPage(1);
+                  }}
+                  style={{
+                    padding: "9px 14px",
+                    minHeight: "38px",
+                    borderRadius: "999px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    border: onlyEmergency
+                      ? "1px solid #dc2626"
+                      : "1px solid #cbd5e1",
+                    background: onlyEmergency ? "#fff5f5" : "#ffffff",
+                    color: onlyEmergency ? "#b91c1c" : "#475569",
+                  }}
+                >
+                  <Icon
+                    name="alarmClock"
+                    size={16}
+                    style={{
+                      display: "inline-block",
+                      verticalAlign: "middle",
+                      marginRight: "5px",
+                    }}
+                  />
+                  ด่วนมาก {onlyEmergency && "✓"}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchPatient("");
+                  setFilterHospital("all");
+                  setFilterStatus("all");
+                  setRequestDateFrom("");
+                  setRequestDateTo("");
+                  setOnlyHasDonor(false);
+                  setOnlyEmergency(false);
+                  setCurrentPage(1);
+                }}
+                style={{
+                  padding: "9px 14px",
+                  minHeight: "38px",
+                  borderRadius: "8px",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  cursor: "pointer",
+                  border: "1px solid #cbd5e1",
+                  background: "#f8fafc",
+                  color: "#475569",
+                }}
+              >
+                ↺ ล้างตัวกรอง
+              </button>
+            </div>
+          </div>
+        )}
 
         {(() => {
           const filteredRequests = sortedPendingRequests.filter((req) => {
@@ -2595,6 +4092,24 @@ th { background:#f3f4f6; }
               ""
             ).toLowerCase();
             const reqStatus = (req.status || req.Status || "").toLowerCase();
+            const rawRequestDate =
+              req.requestDate ||
+              req.RequestDate ||
+              req.requestedAt ||
+              req.RequestedAt ||
+              req.createdAt ||
+              req.CreatedAt ||
+              req.createdDate ||
+              req.CreatedDate;
+            if (requestDateFrom || requestDateTo) {
+              if (!rawRequestDate) return false;
+              const parsedRequestDate = new Date(rawRequestDate);
+              if (Number.isNaN(parsedRequestDate.getTime())) return false;
+              const requestDate = `${parsedRequestDate.getFullYear()}-${String(parsedRequestDate.getMonth() + 1).padStart(2, "0")}-${String(parsedRequestDate.getDate()).padStart(2, "0")}`;
+              if (requestDateFrom && requestDate < requestDateFrom)
+                return false;
+              if (requestDateTo && requestDate > requestDateTo) return false;
+            }
             const reqDonors = req.donors || req.Donors || [];
             const hasDonor =
               req.hasDonor || req.HasDonor || reqDonors.length > 0;
@@ -2625,17 +4140,17 @@ th { background:#f3f4f6; }
               return false;
             // ค้างจ่าย = ต้องมีการอนุมัติแล้วและยังมี OutstandingQuantity > 0
             const reqAmtForFilter = Number(
-              req.amount || req.Amount || req.quantity || req.Quantity || 0
+              req.amount || req.Amount || req.quantity || req.Quantity || 0,
             );
             const approvedForFilter = Number(
-              req.approvedQuantity ?? req.ApprovedQuantity ?? 0
+              req.approvedQuantity ?? req.ApprovedQuantity ?? 0,
             );
             const outstandingForFilter = Number(
               req.outstandingQuantity ??
                 req.OutstandingQuantity ??
                 (approvedForFilter > 0
                   ? Math.max(0, reqAmtForFilter - approvedForFilter)
-                  : 0)
+                  : 0),
             );
 
             if (
@@ -2697,7 +4212,16 @@ th { background:#f3f4f6; }
                         textAlign: "left",
                       }}
                     >
-                      🏥 ต้นทาง
+                      <Icon
+                        name="hospital"
+                        size={15}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      ต้นทาง
                     </th>
                     <th
                       style={{
@@ -2767,7 +4291,16 @@ th { background:#f3f4f6; }
                         textAlign: "center",
                       }}
                     >
-                      👨‍👩‍👧‍👦 ญาติบริจาค
+                      <Icon
+                        name="family"
+                        size={16}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "5px",
+                        }}
+                      />
+                      ญาติบริจาค
                     </th>
                     <th
                       style={{
@@ -2777,7 +4310,16 @@ th { background:#f3f4f6; }
                         textAlign: "center",
                       }}
                     >
-                      📊 สถานะ
+                      <Icon
+                        name="clipboard"
+                        size={15}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      สถานะ
                     </th>
                     <th
                       style={{
@@ -2805,6 +4347,16 @@ th { background:#f3f4f6; }
                       req.Status ||
                       ""
                     ).toLowerCase();
+                    const reqPickupDeadline =
+                      req.pickupDeadline ||
+                      req.PickupDeadline ||
+                      req.pickup_deadline;
+                    const isExpiredForReturn =
+                      user?.role === "HUB_ADMIN" &&
+                      getEffectiveRequestStatus(
+                        reqStatus,
+                        reqPickupDeadline,
+                      ) === "expired";
                     const reqDonors = req.donors || req.Donors || [];
                     const isPendingState =
                       reqStatus === "pending" ||
@@ -2826,23 +4378,27 @@ th { background:#f3f4f6; }
                     ).toUpperCase();
 
                     let bgBadgeStyle = {
-                      background: "#fee2e2",
-                      color: "#dc2626",
+                      background: "#ffffff", // O: สีขาว
+                      color: "#334155",
+                      border: "1px solid #cbd5e1",
                     };
-                    if (bType.includes("A") && !bType.includes("B"))
+                    if (bType === "A" || bType.startsWith("A "))
                       bgBadgeStyle = {
-                        background: "#ffedd5",
-                        color: "#c2410c",
+                        background: "#dbeafe",
+                        color: "#1d4ed8",
+                        border: "1px solid #93c5fd",
                       };
-                    else if (bType.includes("B") && !bType.includes("A"))
+                    else if (bType === "B" || bType.startsWith("B "))
                       bgBadgeStyle = {
-                        background: "#e0f2fe",
-                        color: "#0369a1",
+                        background: "#fef3c7",
+                        color: "#92400e",
+                        border: "1px solid #fcd34d",
                       };
                     else if (bType.includes("AB"))
                       bgBadgeStyle = {
-                        background: "#f3e8ff",
-                        color: "#7e22ce",
+                        background: "#fce7f3",
+                        color: "#9d174d",
+                        border: "1px solid #f9a8d4",
                       };
 
                     const reqAmt = getAmountFromReq(req);
@@ -2850,11 +4406,12 @@ th { background:#f3f4f6; }
                       req.approvedQuantity || req.ApprovedQuantity || reqAmt,
                     );
                     const reqOutstandingQty = Number(
-                      req.outstandingQuantity ?? req.OutstandingQuantity ?? 0
+                      req.outstandingQuantity ?? req.OutstandingQuantity ?? 0,
                     );
                     const isOutstanding =
                       (reqStatus === "outstanding" ||
-                        ((reqStatus === "approved" || reqStatus === "shipping") &&
+                        ((reqStatus === "approved" ||
+                          reqStatus === "shipping") &&
                           appQty < reqAmt)) &&
                       appQty > 0 &&
                       reqOutstandingQty > 0;
@@ -2900,6 +4457,11 @@ th { background:#f3f4f6; }
                     return (
                       <tr
                         key={req.id || req.Id}
+                        className={
+                          isNewRequest(req) && isPendingState
+                            ? "crhrbu-new-request-row"
+                            : undefined
+                        }
                         style={{
                           background: rowBgColor,
                           cursor: "pointer",
@@ -2922,6 +4484,23 @@ th { background:#f3f4f6; }
                           }}
                         >
                           #{req.id || req.Id}
+                          {isNewRequest(req) && isPendingState && (
+                            <span
+                              style={{
+                                marginLeft: 6,
+                                display: "inline-block",
+                                padding: "2px 5px",
+                                borderRadius: 4,
+                                background: "#dc2626",
+                                color: "#fff",
+                                fontSize: 9,
+                                fontWeight: 800,
+                                letterSpacing: "0.3px",
+                              }}
+                            >
+                              NEW
+                            </span>
+                          )}
                         </td>
                         <td style={{ padding: "14px 10px", fontSize: "13px" }}>
                           <div style={{ fontWeight: "bold", color: "#0f172a" }}>
@@ -2958,7 +4537,16 @@ th { background:#f3f4f6; }
                                   marginBottom: "2px",
                                 }}
                               >
-                                📦 ขอเติมคลังสำรอง
+                                <Icon
+                                  name="package"
+                                  size={15}
+                                  style={{
+                                    display: "inline-block",
+                                    verticalAlign: "middle",
+                                    marginRight: "4px",
+                                  }}
+                                />
+                                ขอเติมคลังสำรอง
                               </span>
                               <div
                                 style={{ fontSize: "11px", color: "#475569" }}
@@ -3032,7 +4620,16 @@ th { background:#f3f4f6; }
                               display: "inline-block",
                             }}
                           >
-                            🩸 {bType || "-"}
+                            <Icon
+                              name="bloodDrop"
+                              size={15}
+                              style={{
+                                display: "inline-block",
+                                verticalAlign: "middle",
+                                marginRight: "4px",
+                              }}
+                            />
+                            {bType || "-"}
                           </span>
                         </td>
                         <td
@@ -3044,7 +4641,16 @@ th { background:#f3f4f6; }
                             textAlign: "center",
                           }}
                         >
-                          🩸 {req.productCode || req.ProductCode || "-"}
+                          <Icon
+                            name="bloodDrop"
+                            size={15}
+                            style={{
+                              display: "inline-block",
+                              verticalAlign: "middle",
+                              marginRight: "4px",
+                            }}
+                          />
+                          {req.productCode || req.ProductCode || "-"}
                         </td>
 
                         <td
@@ -3124,7 +4730,16 @@ th { background:#f3f4f6; }
                                 boxShadow: "0 1px 2px rgba(0,0,0,0.05)",
                               }}
                             >
-                              👨‍👩‍👧‍👦 {reqDonors.length} คน
+                              <Icon
+                                name="family"
+                                size={14}
+                                style={{
+                                  display: "inline-block",
+                                  verticalAlign: "middle",
+                                  marginRight: "4px",
+                                }}
+                              />
+                              {reqDonors.length} คน
                             </button>
                           ) : (
                             <span
@@ -3194,7 +4809,16 @@ th { background:#f3f4f6; }
                               }}
                               title="ดูประวัติการดำเนินการ (Audit Timeline Logs)"
                             >
-                              📜 Timeline
+                              <Icon
+                                name="clipboard"
+                                size={15}
+                                style={{
+                                  display: "inline-block",
+                                  verticalAlign: "middle",
+                                  marginRight: "4px",
+                                }}
+                              />
+                              Timeline
                             </button>
 
                             {user?.role === "HUB_ADMIN" && (
@@ -3204,7 +4828,7 @@ th { background:#f3f4f6; }
                                   <button
                                     onClick={() => {
                                       const reqId = req.id || req.Id;
-                                      fetch(
+                                      apiFetch(
                                         `${apiBaseUrl}/api/BloodBank/requests/acknowledge/${reqId}?userId=${uId}`,
                                         { method: "PUT" },
                                       )
@@ -3274,15 +4898,16 @@ th { background:#f3f4f6; }
                                   </button>
                                 )}
 
-                                {reqStatus === "approved" && (
+                                {isExpiredForReturn && (
                                   <button
+                                    type="button"
                                     onClick={() =>
-                                      handleDispatchShipping(req.id || req.Id)
+                                      handleCancelExpiredRequest(req)
                                     }
                                     style={{
                                       height: "32px",
                                       padding: "0 10px",
-                                      background: "#0284c7",
+                                      background: "#dc2626",
                                       color: "#fff",
                                       border: "none",
                                       borderRadius: "6px",
@@ -3293,10 +4918,45 @@ th { background:#f3f4f6; }
                                       alignItems: "center",
                                       whiteSpace: "nowrap",
                                     }}
+                                    title="คืนถุงเลือดที่เลยกำหนดรับกลับเข้าคลัง HUB"
                                   >
-                                    🚚 ส่งขนส่ง
+                                    ♻️ คืนสต๊อก
                                   </button>
                                 )}
+
+                                {reqStatus === "approved" &&
+                                  !isExpiredForReturn && (
+                                    <button
+                                      onClick={() =>
+                                        handleDispatchShipping(req.id || req.Id)
+                                      }
+                                      style={{
+                                        height: "32px",
+                                        padding: "0 10px",
+                                        background: "#0284c7",
+                                        color: "#fff",
+                                        border: "none",
+                                        borderRadius: "6px",
+                                        cursor: "pointer",
+                                        fontSize: "11px",
+                                        fontWeight: "bold",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        whiteSpace: "nowrap",
+                                      }}
+                                    >
+                                      <Icon
+                                        name="deliveryTruck"
+                                        size={15}
+                                        style={{
+                                          display: "inline-block",
+                                          verticalAlign: "middle",
+                                          marginRight: "4px",
+                                        }}
+                                      />
+                                      ส่งขนส่ง
+                                    </button>
+                                  )}
 
                                 {isPendingState && (
                                   <button
@@ -3361,7 +5021,16 @@ th { background:#f3f4f6; }
                                   }}
                                   title="พิมพ์ใบเบิกเลือดสำหรับ พขร."
                                 >
-                                  🖨️ ใบเบิก พขร.
+                                  <Icon
+                                    name="printer"
+                                    size={15}
+                                    style={{
+                                      display: "inline-block",
+                                      verticalAlign: "middle",
+                                      marginRight: "4px",
+                                    }}
+                                  />
+                                  ใบเบิก พขร.
                                 </button>
                               )}
 
@@ -3391,7 +5060,16 @@ th { background:#f3f4f6; }
                                     whiteSpace: "nowrap",
                                   }}
                                 >
-                                  🚫 ยกเลิกคำขอ
+                                  <Icon
+                                    name="close"
+                                    size={15}
+                                    style={{
+                                      display: "inline-block",
+                                      verticalAlign: "middle",
+                                      marginRight: "4px",
+                                    }}
+                                  />
+                                  ยกเลิกคำขอ
                                 </button>
                               )}
                           </div>
@@ -3523,8 +5201,73 @@ th { background:#f3f4f6; }
                 : "none",
           }}
         >
-          🚚 Approved Tracking & Logistics
+          <Icon
+            name="deliveryTruck"
+            size={18}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "6px",
+            }}
+          />
+          Approved Tracking & Logistics
         </button>
+        <button
+          onClick={() => {
+            setActiveBottomTab("completed");
+            setCompletedPage(1);
+          }}
+          style={{
+            padding: "10px 18px",
+            borderRadius: "8px",
+            border: "none",
+            background: activeBottomTab === "completed" ? "#15803d" : "#f1f5f9",
+            color: activeBottomTab === "completed" ? "#fff" : "#475569",
+            fontWeight: "bold",
+            fontSize: "13px",
+            cursor: "pointer",
+          }}
+        >
+          <Icon
+            name="check"
+            size={18}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "6px",
+            }}
+          />
+          Completed Tracking ({filteredCompletedItems.length})
+        </button>
+        {String(user?.role || "").toUpperCase() !== "HUB_ADMIN" && (
+          <button
+            onClick={() => setActiveBottomTab("receive")}
+            style={{
+              padding: "10px 18px",
+              borderRadius: "8px",
+              border: "none",
+              background: activeBottomTab === "receive" ? "#15803d" : "#f1f5f9",
+              color: activeBottomTab === "receive" ? "#fff" : "#475569",
+              fontWeight: "bold",
+              fontSize: "13px",
+              cursor: "pointer",
+            }}
+          >
+            <Icon
+              name="camera"
+              size={18}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "6px",
+              }}
+            />
+            รอตรวจรับเลือด{" "}
+            {receivePendingRequests.length > 0
+              ? `(${receivePendingRequests.length})`
+              : ""}
+          </button>
+        )}
         <button
           onClick={() => setActiveBottomTab("outstanding")}
           style={{
@@ -3566,6 +5309,393 @@ th { background:#f3f4f6; }
         </button>
       </div>
 
+      {activeBottomTab === "receive" &&
+        String(user?.role || "").toUpperCase() !== "HUB_ADMIN" && (
+          <div
+            style={{
+              background: "#f0fdf4",
+              border: "1px solid #bbf7d0",
+              borderRadius: "12px",
+              padding: "18px",
+              marginBottom: "20px",
+            }}
+          >
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "10px",
+                flexWrap: "wrap",
+                marginBottom: "14px",
+              }}
+            >
+              <div>
+                <h3 style={{ margin: 0, color: "#166534" }}>
+                  รับเลือดเข้าคลังโรงพยาบาล
+                </h3>
+                <div
+                  style={{
+                    fontSize: "12px",
+                    color: "#166534",
+                    marginTop: "4px",
+                  }}
+                >
+                  เลือกใบจ่าย แล้วสแกนถุงเลือดต่อเนื่อง ก่อนยืนยันรับเป็นชุด
+                </div>
+              </div>
+              <button
+                onClick={fetchReceivePendingRequests}
+                disabled={receiveLoading}
+                style={{
+                  padding: "8px 12px",
+                  border: "1px solid #86efac",
+                  borderRadius: "7px",
+                  background: "#fff",
+                  cursor: "pointer",
+                }}
+              >
+                {receiveLoading ? "กำลังโหลด..." : "รีเฟรชรายการ"}
+              </button>
+            </div>
+            {receiveLoading ? (
+              <p>กำลังโหลดรายการรอตรวจรับ...</p>
+            ) : receivePendingRequests.length === 0 ? (
+              <div
+                style={{
+                  background: "#fff",
+                  borderRadius: "8px",
+                  padding: "18px",
+                  color: "#64748b",
+                  textAlign: "center",
+                }}
+              >
+                ไม่มีรายการรอตรวจรับเลือด
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))",
+                  gap: "12px",
+                }}
+              >
+                {receivePendingRequests.map((item) => (
+                  <div
+                    key={item.requestId}
+                    style={{
+                      background: "#fff",
+                      border: "1px solid #d1fae5",
+                      borderRadius: "9px",
+                      padding: "14px",
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: "flex",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        alignItems: "center",
+                      }}
+                    >
+                      <strong>ใบจ่าย #{item.requestId}</strong>
+                      <span
+                        style={{
+                          background: "#fef3c7",
+                          color: "#92400e",
+                          padding: "3px 7px",
+                          borderRadius: "5px",
+                          fontSize: "11px",
+                        }}
+                      >
+                        รอตรวจรับ
+                      </span>
+                    </div>
+                    <div style={{ marginTop: "8px", fontSize: "13px" }}>
+                      ต้นทาง:{" "}
+                      {item.sourceHospitalName ||
+                        `รพ. #${item.sourceHospitalId || 1}`}
+                    </div>
+                    <div style={{ fontSize: "13px" }}>
+                      ชนิดเลือด: {item.bloodType || "-"} /{" "}
+                      {item.productCode || "-"}
+                    </div>
+                    <div style={{ fontSize: "13px" }}>
+                      ถุงที่รอตรวจรับ:{" "}
+                      <strong>{(item.units || []).length}</strong> ถุง
+                    </div>
+                    <button
+                      onClick={() => {
+                        setReceiveSelectedRequest(item);
+                        setReceiveScannedBags([]);
+                        setReceiveExpiryDates({});
+                        setReceiveBagInput("");
+                      }}
+                      style={{
+                        marginTop: "12px",
+                        width: "100%",
+                        padding: "9px",
+                        background: "#16a34a",
+                        color: "#fff",
+                        border: "none",
+                        borderRadius: "7px",
+                        fontWeight: "bold",
+                        cursor: "pointer",
+                      }}
+                    >
+                      เปิดตรวจรับ / สแกนถุง
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {receiveSelectedRequest && (
+              <div
+                style={{
+                  marginTop: "18px",
+                  background: "#fff",
+                  border: "1px solid #86efac",
+                  borderRadius: "10px",
+                  padding: "16px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: "8px",
+                    flexWrap: "wrap",
+                    alignItems: "center",
+                  }}
+                >
+                  <h4 style={{ margin: 0 }}>
+                    ตรวจรับใบจ่าย #{receiveSelectedRequest.requestId}
+                  </h4>
+                  <span style={{ fontWeight: "bold", color: "#15803d" }}>
+                    {receiveScannedBags.length} /{" "}
+                    {(receiveSelectedRequest.units || []).length} ถุงที่สแกน
+                  </span>
+                </div>
+                <form
+                  onSubmit={addReceiveScannedBag}
+                  style={{ display: "flex", gap: "8px", marginTop: "12px" }}
+                >
+                  <input
+                    ref={receiveBagInputRef}
+                    value={receiveBagInput}
+                    onChange={(e) => setReceiveBagInput(e.target.value)}
+                    placeholder="สแกนบาร์โค้ดถุงเลือดแล้วกด Enter"
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      padding: "11px",
+                      border: "2px solid #22c55e",
+                      borderRadius: "7px",
+                      fontWeight: "bold",
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    style={{
+                      padding: "0 16px",
+                      border: "none",
+                      borderRadius: "7px",
+                      background: "#15803d",
+                      color: "#fff",
+                      fontWeight: "bold",
+                    }}
+                  >
+                    เพิ่ม
+                  </button>
+                </form>
+                <div
+                  style={{
+                    marginTop: "8px",
+                    color: "#92400e",
+                    fontSize: "11px",
+                  }}
+                >
+                  หากวันหมดอายุยังไม่เคยยืนยันในคลังต้นทาง
+                  ให้กรอกวันหมดอายุตามฉลากจริงของถุงนั้นก่อนยืนยันรับ
+                </div>
+                <div style={{ marginTop: "12px", overflowX: "auto" }}>
+                  <table
+                    style={{
+                      width: "100%",
+                      borderCollapse: "collapse",
+                      fontSize: "12px",
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ background: "#f0fdf4", textAlign: "left" }}>
+                        <th style={{ padding: "8px" }}>หมายเลขถุง</th>
+                        <th style={{ padding: "8px" }}>ผลิตภัณฑ์</th>
+                        <th style={{ padding: "8px" }}>หมู่เลือด</th>
+                        <th style={{ padding: "8px" }}>วันหมดอายุ</th>
+                        <th style={{ padding: "8px" }}>ผลตรวจ</th>
+                        <th style={{ padding: "8px" }}></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(receiveSelectedRequest.units || []).map((unit) => {
+                        const bag = String(
+                          unit.bagNumber || unit.BagNumber || "",
+                        )
+                          .trim()
+                          .toUpperCase();
+                        const scanned = receiveScannedBags.includes(bag);
+                        return (
+                          <tr
+                            key={bag}
+                            style={{ borderBottom: "1px solid #e2e8f0" }}
+                          >
+                            <td
+                              style={{
+                                padding: "8px",
+                                fontFamily: "monospace",
+                                fontWeight: "bold",
+                              }}
+                            >
+                              {bag}
+                            </td>
+                            <td style={{ padding: "8px" }}>
+                              {unit.productCode || "-"}
+                            </td>
+                            <td style={{ padding: "8px" }}>
+                              {unit.bloodType || "-"}
+                            </td>
+                            <td style={{ padding: "8px" }}>
+                              {unit.expiryDateVerified ? (
+                                unit.expiryDate ? (
+                                  new Date(unit.expiryDate).toLocaleDateString(
+                                    "th-TH",
+                                  )
+                                ) : (
+                                  "ไม่ระบุ"
+                                )
+                              ) : (
+                                <input
+                                  type="date"
+                                  aria-label={`วันหมดอายุ ${bag}`}
+                                  value={receiveExpiryDates[bag] || ""}
+                                  onChange={(e) =>
+                                    setReceiveExpiryDates((prev) => ({
+                                      ...prev,
+                                      [bag]: e.target.value,
+                                    }))
+                                  }
+                                  style={{
+                                    padding: "5px",
+                                    border: "1px solid #f59e0b",
+                                    borderRadius: "5px",
+                                    minWidth: "135px",
+                                  }}
+                                />
+                              )}
+                            </td>
+                            <td
+                              style={{
+                                padding: "8px",
+                                color: scanned ? "#15803d" : "#64748b",
+                                fontWeight: "bold",
+                              }}
+                            >
+                              {scanned ? "สแกนแล้ว" : "รอสแกน"}
+                            </td>
+                            <td style={{ padding: "8px" }}>
+                              {scanned ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setReceiveScannedBags((prev) =>
+                                      prev.filter((value) => value !== bag),
+                                    )
+                                  }
+                                  style={{
+                                    border: "none",
+                                    background: "#fee2e2",
+                                    color: "#b91c1c",
+                                    padding: "4px 7px",
+                                    borderRadius: "4px",
+                                    cursor: "pointer",
+                                  }}
+                                >
+                                  ยกเลิก
+                                </button>
+                              ) : null}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    gap: "10px",
+                    flexWrap: "wrap",
+                    marginTop: "14px",
+                  }}
+                >
+                  <button
+                    onClick={() => {
+                      setReceiveSelectedRequest(null);
+                      setReceiveScannedBags([]);
+                      setReceiveBagInput("");
+                    }}
+                    style={{
+                      padding: "9px 14px",
+                      border: "1px solid #cbd5e1",
+                      background: "#fff",
+                      borderRadius: "7px",
+                      cursor: "pointer",
+                    }}
+                  >
+                    ปิดรายการ
+                  </button>
+                  <button
+                    onClick={confirmReceiveScannedBags}
+                    disabled={
+                      receiveScannedBags.length === 0 || isReceivingBags
+                    }
+                    style={{
+                      padding: "10px 16px",
+                      border: "none",
+                      background:
+                        receiveScannedBags.length > 0 && !isReceivingBags
+                          ? "#16a34a"
+                          : "#cbd5e1",
+                      color: "#fff",
+                      borderRadius: "7px",
+                      fontWeight: "bold",
+                      cursor:
+                        receiveScannedBags.length > 0 && !isReceivingBags
+                          ? "pointer"
+                          : "not-allowed",
+                    }}
+                  >
+                    {isReceivingBags
+                      ? "กำลังบันทึก..."
+                      : `ยืนยันรับเลือด ${receiveScannedBags.length} ถุง`}
+                  </button>
+                </div>
+                <div
+                  style={{
+                    marginTop: "8px",
+                    color: "#64748b",
+                    fontSize: "11px",
+                  }}
+                >
+                  สามารถรับบางส่วนได้
+                  ระบบจะตัดยอดเฉพาะถุงที่สแกนและยืนยันเท่านั้น
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
       {activeBottomTab === "tracking" && (
         <div>
           <div
@@ -3583,9 +5713,13 @@ th { background:#f3f4f6; }
           >
             <input
               type="text"
-              placeholder="🔍 ค้นหาผู้ป่วย..."
+              placeholder="ค้นหาผู้ป่วย..."
               value={trackingSearch}
-              onChange={(e) => setTrackingSearch(e.target.value)}
+              onChange={(e) => {
+                setTrackingSearch(e.target.value);
+                setTrackingPage(1);
+                setCompletedPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
@@ -3596,12 +5730,19 @@ th { background:#f3f4f6; }
             />
             <select
               value={trackingHospital}
-              onChange={(e) => setTrackingHospital(e.target.value)}
+              onChange={(e) => {
+                setTrackingHospital(e.target.value);
+                setTrackingPage(1);
+                setCompletedPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 fontSize: "12px",
+                maxWidth: "100%",
+                minWidth: 0,
+                boxSizing: "border-box",
               }}
             >
               <option value="all">🏥 โรงพยาบาลทั้งหมด</option>
@@ -3615,34 +5756,69 @@ th { background:#f3f4f6; }
               ))}
             </select>
             <div
+              className="dashboard-date-range"
               style={{
                 display: "flex",
                 alignItems: "center",
                 gap: "6px",
                 fontSize: "12px",
                 color: "#475569",
+                flexWrap: "wrap",
+                minWidth: 0,
+                maxWidth: "100%",
               }}
             >
-              <span>📅 จาก:</span>
+              <span style={{ flex: "0 0 auto" }}>
+                <Icon
+                  name="calendar"
+                  size={14}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "4px",
+                  }}
+                />
+                จาก:
+              </span>
               <input
                 type="date"
                 value={trackingDateFrom}
-                onChange={(e) => setTrackingDateFrom(e.target.value)}
+                onChange={(e) => {
+                  setTrackingDateFrom(e.target.value);
+                  setTrackingPage(1);
+                  setCompletedPage(1);
+                }}
+                className="dashboard-date-input"
                 style={{
                   padding: "5px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
+                  width: "140px",
+                  maxWidth: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
+                  fontSize: "12px",
                 }}
               />
               <span>ถึง:</span>
               <input
                 type="date"
                 value={trackingDateTo}
-                onChange={(e) => setTrackingDateTo(e.target.value)}
+                onChange={(e) => {
+                  setTrackingDateTo(e.target.value);
+                  setTrackingPage(1);
+                  setCompletedPage(1);
+                }}
+                className="dashboard-date-input"
                 style={{
                   padding: "5px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
+                  width: "140px",
+                  maxWidth: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
+                  fontSize: "12px",
                 }}
               />
             </div>
@@ -3654,12 +5830,16 @@ th { background:#f3f4f6; }
               background: "#fff",
               border: "1px solid #e2e8f0",
               borderRadius: "10px",
-              overflow: "hidden",
+              overflowX: "auto",
+              overflowY: "visible",
               marginBottom: "20px",
               boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
             }}
           >
-            <table className="modern-white-table" style={{ width: "100%" }}>
+            <table
+              className="modern-white-table"
+              style={{ width: "100%", minWidth: "900px" }}
+            >
               <thead>
                 <tr style={{ background: "#f0fdf4" }}>
                   <th style={{ padding: "12px 8px", color: "#15803d" }}>
@@ -3672,7 +5852,16 @@ th { background:#f3f4f6; }
                     จำนวนจัดส่งจริง
                   </th>
                   <th style={{ padding: "12px 8px", color: "#15803d" }}>
-                    🚚 Logistics Tracking Timeline
+                    <Icon
+                      name="deliveryTruck"
+                      size={18}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "6px",
+                      }}
+                    />
+                    Logistics Tracking Timeline
                   </th>
                   <th style={{ padding: "12px 8px", color: "#15803d" }}>
                     ถุงเลือดที่จัดจ่าย
@@ -3680,222 +5869,411 @@ th { background:#f3f4f6; }
                 </tr>
               </thead>
               <tbody>
-                {historyLogistics
-                  .filter((item) => {
-                    const st = (item.status || item.Status || "").toLowerCase();
-                    const allowedStatuses = [
-                      "approved",
-                      "shipping",
-                      "dispensed",
-                      "received",
-                      "outstanding",
-                      "completed",
-                    ];
-                    if (!allowedStatuses.includes(st)) return false;
+                {paginatedTrackingItems.map((item, idx) => {
+                  const st = (item.status || item.Status || "").toLowerCase();
 
-                    const pName = (
-                      item.patientName ||
-                      item.PatientName ||
-                      ""
-                    ).toLowerCase();
-                    const hId =
-                      item.hospitalId ||
-                      item.HospitalId ||
-                      item.requestingHospitalId ||
-                      item.RequestingHospitalId;
+                  const approvedQty = Number(
+                    item.approvedQuantity || item.ApprovedQuantity || 0,
+                  );
+                  const outstandingQty = Number(
+                    item.outstandingQuantity ?? item.OutstandingQuantity ?? 0,
+                  );
+                  const actualReceivedQty = Number(
+                    item.receivedQuantity ||
+                      item.ReceivedQuantity ||
+                      item.dispensedQuantity ||
+                      item.DispensedQuantity ||
+                      0,
+                  );
+                  const bagsList = item.bagNumbers || item.BagNumbers || [];
 
-                    if (
-                      trackingSearch.trim() !== "" &&
-                      !pName.includes(trackingSearch.trim().toLowerCase())
-                    )
-                      return false;
-                    if (
-                      trackingHospital !== "all" &&
-                      String(hId) !== String(trackingHospital)
-                    )
-                      return false;
+                  const displayTrackingQty =
+                    actualReceivedQty > 0
+                      ? actualReceivedQty
+                      : approvedQty > 0
+                        ? approvedQty
+                        : bagsList.length;
 
-                    return true;
-                  })
-                  .map((item, idx) => {
-                    const st = (item.status || item.Status || "").toLowerCase();
+                  // Tracking ต้องยึดเหตุการณ์จริงจาก Timeline ไม่ใช่ Status ของ Request เพียงอย่างเดียว
+                  // เพื่อไม่ให้ใบที่เพิ่ง Approved ถูกแสดงว่า Shipping/Received/Completed ทันที
+                  const hasShippingHistory = Boolean(
+                    item.shippingDate || item.ShippingDate,
+                  );
+                  const hasReceiveHistory = Boolean(
+                    item.receivedDate || item.ReceivedDate,
+                  );
 
-                    const approvedQty = Number(
-                      item.approvedQuantity || item.ApprovedQuantity || 0,
-                    );
-                    const outstandingQty = Number(
-                      item.outstandingQuantity ?? item.OutstandingQuantity ?? 0,
-                    );
-                    const actualReceivedQty = Number(
-                      item.receivedQuantity ||
-                        item.ReceivedQuantity ||
-                        item.dispensedQuantity ||
-                        item.DispensedQuantity ||
-                        0,
-                    );
-                    const bagsList = item.bagNumbers || item.BagNumbers || [];
+                  let step = 1;
+                  if (hasShippingHistory) {
+                    step = 2;
+                  }
+                  if (hasReceiveHistory) {
+                    step = 3;
+                  }
 
-                    const displayTrackingQty =
-                      actualReceivedQty > 0
-                        ? actualReceivedQty
-                        : approvedQty > 0
-                          ? approvedQty
-                          : bagsList.length;
+                  const targetHospId =
+                    item.hospitalId ||
+                    item.HospitalId ||
+                    item.requestingHospitalId ||
+                    item.RequestingHospitalId;
 
-                    // Tracking ต้องยึดเหตุการณ์จริงจาก Timeline ไม่ใช่ Status ของ Request เพียงอย่างเดียว
-                    // เพื่อไม่ให้ใบที่เพิ่ง Approved ถูกแสดงว่า Shipping/Received/Completed ทันที
-                    const hasShippingHistory = Boolean(
-                      item.shippingDate || item.ShippingDate,
-                    );
-                    const hasReceiveHistory = Boolean(
-                      item.receivedDate || item.ReceivedDate,
-                    );
-
-                    let step = 1;
-                    if (hasShippingHistory) {
-                      step = 2;
-                    }
-                    if (hasReceiveHistory) {
-                      step = 3;
-                    }
-
-                    const targetHospId =
-                      item.hospitalId ||
-                      item.HospitalId ||
-                      item.requestingHospitalId ||
-                      item.RequestingHospitalId;
-
-                    return (
-                      <tr
-                        key={idx}
-                        style={{ borderBottom: "1px solid #f1f5f9" }}
+                  return (
+                    <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td
+                        style={{
+                          padding: "14px 8px",
+                          fontSize: "12px",
+                          fontWeight: "bold",
+                        }}
                       >
-                        <td
+                        #{item.requestId || item.id || item.Id}
+                      </td>
+                      <td style={{ padding: "14px 8px", fontSize: "12px" }}>
+                        <div style={{ fontWeight: "bold" }}>
+                          {item.patientName || item.PatientName || "สำรองคลัง"}
+                        </div>
+                        <div
                           style={{
-                            padding: "14px 8px",
-                            fontSize: "12px",
-                            fontWeight: "bold",
-                          }}
-                        >
-                          #{item.requestId || item.id || item.Id}
-                        </td>
-                        <td style={{ padding: "14px 8px", fontSize: "12px" }}>
-                          <div style={{ fontWeight: "bold" }}>
-                            {item.patientName ||
-                              item.PatientName ||
-                              "สำรองคลัง"}
-                          </div>
-                          <div
-                            style={{
-                              fontSize: "11px",
-                              color: "#0369a1",
-                              marginTop: "2px",
-                            }}
-                          >
-                            🏥 {getHospitalName(targetHospId)}
-                          </div>
-                        </td>
-                        <td
-                          style={{
-                            padding: "14px 8px",
-                            fontSize: "12px",
-                            fontWeight: "bold",
-                            color: "#15803d",
-                          }}
-                        >
-                          {displayTrackingQty} ถุง
-                          {outstandingQty > 0 && (
-                            <span
-                              style={{
-                                marginLeft: "8px",
-                                padding: "3px 8px",
-                                borderRadius: "999px",
-                                background: "#fff7ed",
-                                color: "#c2410c",
-                                fontWeight: "bold",
-                                fontSize: "11px",
-                                display: "inline-block",
-                                border: "1px solid #fed7aa",
-                              }}
-                            >
-                              ⚠️ ค้างจ่าย {outstandingQty} ถุง
-                            </span>
-                          )}
-                        </td>
-                        <td style={{ padding: "14px 8px" }}>
-                          <div
-                            style={{
-                              display: "flex",
-                              alignItems: "center",
-                              gap: "8px",
-                              fontSize: "11px",
-                            }}
-                          >
-                            <span
-                              style={{
-                                color: step >= 1 ? "#15803d" : "#94a3b8",
-                                fontWeight: step >= 1 ? "bold" : "normal",
-                              }}
-                            >
-                              {step >= 1 ? "✅" : "⚪"} อนุมัติแล้ว
-                            </span>
-                            <span
-                              style={{
-                                color: step >= 2 ? "#15803d" : "#cbd5e1",
-                              }}
-                            >
-                              ➔
-                            </span>
-                            <span
-                              style={{
-                                color:
-                                  step >= 2
-                                    ? step === 2
-                                      ? "#0284c7"
-                                      : "#15803d"
-                                    : "#94a3b8",
-                                fontWeight: step >= 2 ? "bold" : "normal",
-                              }}
-                            >
-                              {step >= 2 ? (step === 2 ? "🚚" : "✅") : "⚪"}{" "}
-                              กำลังขนส่ง
-                            </span>
-                            <span
-                              style={{
-                                color: step >= 3 ? "#15803d" : "#cbd5e1",
-                              }}
-                            >
-                              ➔
-                            </span>
-                            <span
-                              style={{
-                                color: step >= 3 ? "#166534" : "#94a3b8",
-                                fontWeight: step >= 3 ? "bold" : "normal",
-                              }}
-                            >
-                              {step >= 3 ? "🏥" : "⚪"} รับเข้าคลังปลายทาง
-                            </span>
-                          </div>
-                        </td>
-                        <td
-                          style={{
-                            padding: "14px 8px",
                             fontSize: "11px",
-                            fontFamily: "monospace",
-                            color: "#2563eb",
+                            color: "#0369a1",
+                            marginTop: "2px",
+                          }}
+                        >
+                          <Icon
+                            name="hospital"
+                            size={15}
+                            style={{
+                              display: "inline-block",
+                              verticalAlign: "middle",
+                              marginRight: "4px",
+                            }}
+                          />
+                          {getHospitalName(targetHospId)}
+                        </div>
+                      </td>
+                      <td
+                        style={{
+                          padding: "14px 8px",
+                          fontSize: "12px",
+                          fontWeight: "bold",
+                          color: "#15803d",
+                        }}
+                      >
+                        {displayTrackingQty} ถุง
+                        {outstandingQty > 0 && (
+                          <span
+                            style={{
+                              marginLeft: "8px",
+                              padding: "3px 8px",
+                              borderRadius: "999px",
+                              background: "#fff7ed",
+                              color: "#c2410c",
+                              fontWeight: "bold",
+                              fontSize: "11px",
+                              display: "inline-block",
+                              border: "1px solid #fed7aa",
+                            }}
+                          >
+                            ⚠️ ค้างจ่าย {outstandingQty} ถุง
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ padding: "14px 8px" }}>
+                        <div
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            gap: "8px",
+                            fontSize: "11px",
+                          }}
+                        >
+                          <span
+                            style={{
+                              color: step >= 1 ? "#15803d" : "#94a3b8",
+                              fontWeight: step >= 1 ? "bold" : "normal",
+                            }}
+                          >
+                            {step >= 1 ? "✅" : "⚪"} อนุมัติแล้ว
+                          </span>
+                          <span
+                            style={{
+                              color: step >= 2 ? "#15803d" : "#cbd5e1",
+                            }}
+                          >
+                            ➔
+                          </span>
+                          <span
+                            style={{
+                              color:
+                                step >= 2
+                                  ? step === 2
+                                    ? "#0284c7"
+                                    : "#15803d"
+                                  : "#94a3b8",
+                              fontWeight: step >= 2 ? "bold" : "normal",
+                            }}
+                          >
+                            {step >= 2 ? (
+                              step === 2 ? (
+                                <Icon name="deliveryTruck" size={14} />
+                              ) : (
+                                <Icon name="check" size={14} />
+                              )
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: "11px",
+                                  height: "11px",
+                                  border: "1px solid #cbd5e1",
+                                  borderRadius: "50%",
+                                  display: "inline-block",
+                                }}
+                              />
+                            )}{" "}
+                            กำลังขนส่ง
+                          </span>
+                          <span
+                            style={{
+                              color: step >= 3 ? "#15803d" : "#cbd5e1",
+                            }}
+                          >
+                            ➔
+                          </span>
+                          <span
+                            style={{
+                              color: step >= 3 ? "#166534" : "#94a3b8",
+                              fontWeight: step >= 3 ? "bold" : "normal",
+                            }}
+                          >
+                            {step >= 3 ? (
+                              <Icon name="hospital" size={14} />
+                            ) : (
+                              <span
+                                aria-hidden="true"
+                                style={{
+                                  width: "11px",
+                                  height: "11px",
+                                  border: "1px solid #cbd5e1",
+                                  borderRadius: "50%",
+                                  display: "inline-block",
+                                }}
+                              />
+                            )}{" "}
+                            รับเข้าคลังปลายทาง
+                          </span>
+                        </div>
+                      </td>
+                      <td
+                        style={{
+                          padding: "14px 8px",
+                          fontSize: "11px",
+                          fontFamily: "monospace",
+                          color: "#2563eb",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        {Array.isArray(bagsList) && bagsList.length > 0
+                          ? bagsList.join(", ")
+                          : item.bagNumber || item.BagNumber || "-"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+            <BottomTabPagination
+              page={trackingPage}
+              totalPages={trackingTotalPages}
+              totalItems={filteredTrackingItems.length}
+              pageSize={bottomTabPageSize}
+              onPageChange={setTrackingPage}
+            />
+          </div>
+        </div>
+      )}
+
+      {activeBottomTab === "completed" && (
+        <div
+          style={{
+            background: "#fff",
+            border: "1px solid #bbf7d0",
+            borderRadius: "10px",
+            overflow: "hidden",
+            marginBottom: "20px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
+          }}
+        >
+          <div
+            style={{
+              padding: "14px 16px",
+              background: "#f0fdf4",
+              borderBottom: "1px solid #bbf7d0",
+              color: "#166534",
+              fontWeight: "bold",
+            }}
+          >
+            ประวัติการขนส่งสำเร็จและรับเข้าคลังปลายทางครบแล้ว
+          </div>
+          <div style={{ overflowX: "auto" }}>
+            <table className="modern-white-table" style={{ width: "100%" }}>
+              <thead>
+                <tr style={{ background: "#f0fdf4" }}>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    รหัสคำขอ
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    ข้อมูลผู้ป่วย / รพ.
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    จำนวนรับเข้าคลัง
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    ถุงเลือด
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    วันที่รับเข้า
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    สถานะ
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {paginatedCompletedItems.map((item) => {
+                  const id =
+                    item.requestId ?? item.RequestId ?? item.id ?? item.Id;
+                  const bags =
+                    item.bagNumbers ??
+                    item.BagNumbers ??
+                    item.dispensedUnits ??
+                    item.DispensedUnits ??
+                    [];
+                  const bagList = Array.isArray(bags)
+                    ? bags
+                        .map((b) =>
+                          typeof b === "string"
+                            ? b
+                            : (b?.bagNumber ?? b?.BagNumber ?? ""),
+                        )
+                        .filter(Boolean)
+                    : [];
+                  const receivedQty = Number(
+                    item.receivedQuantity ??
+                      item.ReceivedQuantity ??
+                      bagList.length ??
+                      0,
+                  );
+                  const receivedDate =
+                    item.receivedDate ??
+                    item.ReceivedDate ??
+                    item.updatedAt ??
+                    item.UpdatedAt;
+                  const hospitalId = getRowHospitalId(item);
+                  return (
+                    <tr key={id} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td
+                        style={{
+                          padding: "12px 8px",
+                          fontSize: "12px",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        #{id}
+                      </td>
+                      <td style={{ padding: "12px 8px", fontSize: "12px" }}>
+                        <div style={{ fontWeight: "bold" }}>
+                          {item.patientName ?? item.PatientName ?? "สำรองคลัง"}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: "11px",
+                            color: "#0369a1",
+                            marginTop: "2px",
+                          }}
+                        >
+                          {getHospitalName(hospitalId)}
+                        </div>
+                      </td>
+                      <td
+                        style={{
+                          padding: "12px 8px",
+                          fontSize: "12px",
+                          color: "#166534",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        {receivedQty} ถุง
+                      </td>
+                      <td
+                        style={{
+                          padding: "12px 8px",
+                          fontSize: "11px",
+                          fontFamily: "monospace",
+                          color: "#2563eb",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        {bagList.length
+                          ? bagList.join(", ")
+                          : (item.bagNumber ?? item.BagNumber ?? "-")}
+                      </td>
+                      <td style={{ padding: "12px 8px", fontSize: "12px" }}>
+                        {receivedDate
+                          ? new Date(receivedDate).toLocaleString("th-TH")
+                          : "-"}
+                      </td>
+                      <td style={{ padding: "12px 8px" }}>
+                        <span
+                          style={{
+                            display: "inline-block",
+                            padding: "4px 8px",
+                            borderRadius: "6px",
+                            background: "#dcfce7",
+                            color: "#166534",
+                            fontSize: "11px",
                             fontWeight: "bold",
                           }}
                         >
-                          {Array.isArray(bagsList) && bagsList.length > 0
-                            ? bagsList.join(", ")
-                            : item.bagNumber || item.BagNumber || "-"}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                          <Icon
+                            name="check"
+                            size={13}
+                            style={{
+                              display: "inline-block",
+                              verticalAlign: "middle",
+                              marginRight: "4px",
+                            }}
+                          />
+                          Completed
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {paginatedCompletedItems.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      style={{
+                        padding: "28px",
+                        textAlign: "center",
+                        color: "#64748b",
+                      }}
+                    >
+                      ยังไม่มีประวัติการขนส่งที่สถานะ Completed
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
+          <BottomTabPagination
+            page={completedPage}
+            totalPages={completedTotalPages}
+            totalItems={filteredCompletedItems.length}
+            pageSize={bottomTabPageSize}
+            onPageChange={setCompletedPage}
+          />
         </div>
       )}
 
@@ -3916,9 +6294,12 @@ th { background:#f3f4f6; }
           >
             <input
               type="text"
-              placeholder="🔍 ค้นหาผู้ป่วย..."
+              placeholder="ค้นหาผู้ป่วย..."
               value={outstandingSearch}
-              onChange={(e) => setOutstandingSearch(e.target.value)}
+              onChange={(e) => {
+                setOutstandingSearch(e.target.value);
+                setOutstandingPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
@@ -3929,12 +6310,18 @@ th { background:#f3f4f6; }
             />
             <select
               value={outstandingHospital}
-              onChange={(e) => setOutstandingHospital(e.target.value)}
+              onChange={(e) => {
+                setOutstandingHospital(e.target.value);
+                setOutstandingPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 fontSize: "12px",
+                maxWidth: "100%",
+                minWidth: 0,
+                boxSizing: "border-box",
               }}
             >
               <option value="all">🏥 โรงพยาบาลทั้งหมด</option>
@@ -3949,7 +6336,10 @@ th { background:#f3f4f6; }
             </select>
             <select
               value={outstandingProduct}
-              onChange={(e) => setOutstandingProduct(e.target.value)}
+              onChange={(e) => {
+                setOutstandingProduct(e.target.value);
+                setOutstandingPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
@@ -3966,7 +6356,10 @@ th { background:#f3f4f6; }
             </select>
             <select
               value={outstandingBloodGroup}
-              onChange={(e) => setOutstandingBloodGroup(e.target.value)}
+              onChange={(e) => {
+                setOutstandingBloodGroup(e.target.value);
+                setOutstandingPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
@@ -3987,89 +6380,56 @@ th { background:#f3f4f6; }
               background: "#fff",
               border: "1px solid #fed7aa",
               borderRadius: "10px",
-              overflow: "hidden",
               marginBottom: "30px",
               boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
+              minWidth: 0,
             }}
           >
-            <table className="modern-white-table" style={{ width: "100%" }}>
-              <thead>
-                <tr style={{ background: "#fff7ed" }}>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    รหัสคำขอ
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    โรงพยาบาล
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    ผู้ป่วย / ผลิตภัณฑ์
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    หมู่เลือด
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    จำนวนค้างจ่าย
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c" }}>
-                    หมายเหตุการแลกเปลี่ยนเลือด
-                  </th>
-                  <th style={{ padding: "12px 8px", color: "#c2410c", textAlign: "center" }}>
-                    การดำเนินการ
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {sortedPendingRequests
-                  .filter((r) => {
-                    const outstandingQty = Number(
-                      r.outstandingQuantity ?? r.OutstandingQuantity ?? 0,
-                    );
-
-                    const isOut = outstandingQty > 0;
-                    if (!isOut) return false;
-
-                    const pName = (
-                      r.patientName ||
-                      r.PatientName ||
-                      ""
-                    ).toLowerCase();
-                    const hId =
-                      r.requestingHospitalId || r.RequestingHospitalId;
-                    const pCode = (
-                      r.productCode ||
-                      r.ProductCode ||
-                      ""
-                    ).toUpperCase();
-                    const bGrp = (
-                      r.bloodType ||
-                      r.BloodType ||
-                      ""
-                    ).toUpperCase();
-
-                    if (
-                      outstandingSearch.trim() !== "" &&
-                      !pName.includes(outstandingSearch.trim().toLowerCase())
-                    )
-                      return false;
-                    if (
-                      outstandingHospital !== "all" &&
-                      String(hId) !== String(outstandingHospital)
-                    )
-                      return false;
-                    if (
-                      outstandingProduct !== "all" &&
-                      pCode !== outstandingProduct
-                    )
-                      return false;
-                    if (
-                      outstandingBloodGroup !== "all" &&
-                      !bGrp.includes(outstandingBloodGroup)
-                    )
-                      return false;
-
-                    return true;
-                  })
-                  .map((item, idx) => {
+            <div
+              style={{
+                width: "100%",
+                maxWidth: "100%",
+                overflowX: "auto",
+                WebkitOverflowScrolling: "touch",
+              }}
+            >
+              <table
+                className="modern-white-table"
+                style={{ width: "100%", minWidth: "900px" }}
+              >
+                <thead>
+                  <tr style={{ background: "#fff7ed" }}>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      รหัสคำขอ
+                    </th>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      โรงพยาบาล
+                    </th>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      ผู้ป่วย / ผลิตภัณฑ์
+                    </th>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      หมู่เลือด
+                    </th>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      จำนวนค้างจ่าย
+                    </th>
+                    <th style={{ padding: "12px 8px", color: "#c2410c" }}>
+                      หมายเหตุการแลกเปลี่ยนเลือด
+                    </th>
+                    <th
+                      style={{
+                        padding: "12px 8px",
+                        color: "#c2410c",
+                        textAlign: "center",
+                      }}
+                    >
+                      การดำเนินการ
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {paginatedOutstandingItems.map((item, idx) => {
                     const reqAmt = getAmountFromReq(item);
                     const approvedQty = Number(
                       item.approvedQuantity || item.ApprovedQuantity || 0,
@@ -4120,7 +6480,17 @@ th { background:#f3f4f6; }
                               marginTop: "2px",
                             }}
                           >
-                            ค้างจ่าย: 🔴 {outstandingQty} ถุง
+                            ค้างจ่าย:{" "}
+                            <Icon
+                              name="warning"
+                              size={13}
+                              style={{
+                                display: "inline-block",
+                                verticalAlign: "middle",
+                                marginRight: "3px",
+                              }}
+                            />
+                            {outstandingQty} ถุง
                           </div>
                         </td>
                         <td
@@ -4144,7 +6514,9 @@ th { background:#f3f4f6; }
                           {user?.role === "HUB_ADMIN" && (
                             <button
                               type="button"
-                              onClick={() => openApproveModal(item, "outstanding")}
+                              onClick={() =>
+                                openApproveModal(item, "outstanding")
+                              }
                               style={{
                                 height: "32px",
                                 padding: "0 10px",
@@ -4158,15 +6530,32 @@ th { background:#f3f4f6; }
                               }}
                               title={`จ่ายเพิ่ม ${outstandingQty} ถุง`}
                             >
-                              🩸 จ่ายเพิ่ม {outstandingQty}
+                              <Icon
+                                name="bloodDrop"
+                                size={15}
+                                style={{
+                                  display: "inline-block",
+                                  verticalAlign: "middle",
+                                  marginRight: "4px",
+                                }}
+                              />
+                              จ่ายเพิ่ม {outstandingQty}
                             </button>
                           )}
                         </td>
                       </tr>
                     );
                   })}
-              </tbody>
-            </table>
+                </tbody>
+              </table>
+            </div>
+            <BottomTabPagination
+              page={outstandingPage}
+              totalPages={outstandingTotalPages}
+              totalItems={filteredOutstandingItems.length}
+              pageSize={bottomTabPageSize}
+              onPageChange={setOutstandingPage}
+            />
           </div>
         </div>
       )}
@@ -4188,12 +6577,18 @@ th { background:#f3f4f6; }
           >
             <select
               value={cancelHospital}
-              onChange={(e) => setCancelHospital(e.target.value)}
+              onChange={(e) => {
+                setCancelHospital(e.target.value);
+                setCancelPage(1);
+              }}
               style={{
                 padding: "6px 10px",
                 borderRadius: "6px",
                 border: "1px solid #cbd5e1",
                 fontSize: "12px",
+                maxWidth: "100%",
+                minWidth: 0,
+                boxSizing: "border-box",
               }}
             >
               <option value="all">🏥 โรงพยาบาลทั้งหมด</option>
@@ -4207,34 +6602,67 @@ th { background:#f3f4f6; }
               ))}
             </select>
             <div
+              className="dashboard-date-range"
               style={{
                 display: "flex",
                 alignItems: "center",
                 gap: "6px",
                 fontSize: "12px",
                 color: "#475569",
+                flexWrap: "wrap",
+                minWidth: 0,
+                maxWidth: "100%",
               }}
             >
-              <span>📅 จาก:</span>
+              <span style={{ flex: "0 0 auto" }}>
+                <Icon
+                  name="calendar"
+                  size={14}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "4px",
+                  }}
+                />
+                จาก:
+              </span>
               <input
                 type="date"
                 value={cancelDateFrom}
-                onChange={(e) => setCancelDateFrom(e.target.value)}
+                onChange={(e) => {
+                  setCancelDateFrom(e.target.value);
+                  setCancelPage(1);
+                }}
+                className="dashboard-date-input"
                 style={{
                   padding: "5px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
+                  width: "140px",
+                  maxWidth: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
+                  fontSize: "12px",
                 }}
               />
               <span>ถึง:</span>
               <input
                 type="date"
                 value={cancelDateTo}
-                onChange={(e) => setCancelDateTo(e.target.value)}
+                onChange={(e) => {
+                  setCancelDateTo(e.target.value);
+                  setCancelPage(1);
+                }}
+                className="dashboard-date-input"
                 style={{
                   padding: "5px",
                   borderRadius: "6px",
                   border: "1px solid #cbd5e1",
+                  width: "140px",
+                  maxWidth: "100%",
+                  minWidth: 0,
+                  boxSizing: "border-box",
+                  fontSize: "12px",
                 }}
               />
             </div>
@@ -4245,11 +6673,15 @@ th { background:#f3f4f6; }
               background: "#fff",
               border: "1px solid #fecaca",
               borderRadius: "10px",
-              overflow: "hidden",
+              overflowX: "auto",
+              overflowY: "visible",
               boxShadow: "0 1px 3px rgba(0,0,0,0.02)",
             }}
           >
-            <table className="modern-white-table" style={{ width: "100%" }}>
+            <table
+              className="modern-white-table"
+              style={{ width: "100%", minWidth: "900px" }}
+            >
               <thead>
                 <tr style={{ background: "#fef2f2" }}>
                   <th style={{ padding: "12px 8px", color: "#dc2626" }}>
@@ -4267,68 +6699,59 @@ th { background:#f3f4f6; }
                 </tr>
               </thead>
               <tbody>
-                {requests
-                  .filter((r) => {
-                    const st = (r.status || r.Status || "").toLowerCase();
-                    if (st !== "rejected" && st !== "cancelled") return false;
-                    const hId =
-                      r.requestingHospitalId || r.RequestingHospitalId;
-                    if (
-                      cancelHospital !== "all" &&
-                      String(hId) !== String(cancelHospital)
-                    )
-                      return false;
-                    return true;
-                  })
-                  .map((item, idx) => {
-                    const actualReason =
-                      item.rejectionReason ??
-                      item.RejectionReason ??
-                      item.cancelReason ??
-                      item.CancelReason ??
-                      item.rejectReason ??
-                      item.RejectReason ??
-                      "-";
+                {paginatedCancelledItems.map((item, idx) => {
+                  const actualReason =
+                    item.rejectionReason ??
+                    item.RejectionReason ??
+                    item.cancelReason ??
+                    item.CancelReason ??
+                    item.rejectReason ??
+                    item.RejectReason ??
+                    "-";
 
-                    return (
-                      <tr
-                        key={idx}
-                        style={{ borderBottom: "1px solid #f1f5f9" }}
+                  return (
+                    <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                      <td style={{ padding: "12px 8px", fontSize: "12px" }}>
+                        #{item.id || item.Id}
+                      </td>
+                      <td
+                        style={{
+                          padding: "12px 8px",
+                          fontSize: "12px",
+                          fontWeight: "bold",
+                          color: "#0f172a",
+                        }}
                       >
-                        <td style={{ padding: "12px 8px", fontSize: "12px" }}>
-                          #{item.id || item.Id}
-                        </td>
-                        <td
-                          style={{
-                            padding: "12px 8px",
-                            fontSize: "12px",
-                            fontWeight: "bold",
-                            color: "#0f172a",
-                          }}
-                        >
-                          {getHospitalName(
-                            item.requestingHospitalId ||
-                              item.RequestingHospitalId,
-                          )}
-                        </td>
-                        <td style={{ padding: "12px 8px", fontSize: "12px" }}>
-                          {item.patientName || item.PatientName || "สำรองคลัง"}
-                        </td>
-                        <td
-                          style={{
-                            padding: "12px 8px",
-                            fontSize: "12px",
-                            color: "#dc2626",
-                            fontWeight: "bold",
-                          }}
-                        >
-                          {actualReason}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                        {getHospitalName(
+                          item.requestingHospitalId ||
+                            item.RequestingHospitalId,
+                        )}
+                      </td>
+                      <td style={{ padding: "12px 8px", fontSize: "12px" }}>
+                        {item.patientName || item.PatientName || "สำรองคลัง"}
+                      </td>
+                      <td
+                        style={{
+                          padding: "12px 8px",
+                          fontSize: "12px",
+                          color: "#dc2626",
+                          fontWeight: "bold",
+                        }}
+                      >
+                        {actualReason}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
+            <BottomTabPagination
+              page={cancelPage}
+              totalPages={cancelTotalPages}
+              totalItems={filteredCancelledItems.length}
+              pageSize={bottomTabPageSize}
+              onPageChange={setCancelPage}
+            />
           </div>
         </div>
       )}
@@ -4358,7 +6781,16 @@ th { background:#f3f4f6; }
               }}
             >
               <h3 style={{ margin: 0, color: "#0f172a", fontSize: "16px" }}>
-                👨‍👩‍👧‍👦 ข้อมูลญาติผู้บริจาคโลหิตทดแทน
+                <Icon
+                  name="family"
+                  size={17}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "6px",
+                  }}
+                />
+                ข้อมูลญาติผู้บริจาคโลหิตทดแทน
               </h3>
               <button
                 type="button"
@@ -4414,7 +6846,16 @@ th { background:#f3f4f6; }
                         marginBottom: "6px",
                       }}
                     >
-                      👤 {relName}
+                      <Icon
+                        name="user"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      {relName}
                     </div>
                     <div
                       style={{
@@ -4470,52 +6911,171 @@ th { background:#f3f4f6; }
             ? outstandingAmount
             : requestedAmount;
           return (
-            <div style={overlayStyle}>
+            <div
+              style={{
+                ...overlayStyle,
+                padding: "16px",
+                boxSizing: "border-box",
+                background: "rgba(15, 23, 42, 0.68)",
+                backdropFilter: "blur(3px)",
+              }}
+            >
               <div
                 style={{
-                  background: "#fff",
-                  padding: "25px",
-                  borderRadius: "14px",
-                  width: "520px",
-                  textAlign: "center",
-                  boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15)",
+                  background: "#ffffff",
+                  padding: "24px",
+                  borderRadius: "20px",
+                  width: "min(640px, calc(100vw - 32px))",
+                  maxHeight: "calc(100vh - 32px)",
+                  overflowY: "auto",
+                  boxSizing: "border-box",
+                  textAlign: "left",
+                  border: "1px solid rgba(226, 232, 240, 0.9)",
+                  boxShadow:
+                    "0 28px 80px rgba(15, 23, 42, 0.28), 0 8px 24px rgba(15, 23, 42, 0.12)",
                 }}
               >
-                <h3
-                  style={{
-                    margin: "0 0 8px 0",
-                    color: "#0f172a",
-                    fontSize: "16px",
-                  }}
-                >
-                  {isOutstandingMode
-                    ? "🩸 อนุมัติจ่าย Outstanding เพิ่ม"
-                    : "⚡ อนุมัติจัดจ่ายโลหิต"}
-                </h3>
                 <div
                   style={{
-                    marginBottom: "15px",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "12px",
+                    marginBottom: "18px",
+                    paddingBottom: "16px",
+                    borderBottom: "1px solid #e2e8f0",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: "44px",
+                      height: "44px",
+                      flex: "0 0 44px",
+                      borderRadius: "14px",
+                      display: "grid",
+                      placeItems: "center",
+                      color: "#ffffff",
+                      background: "linear-gradient(135deg, #2563eb, #1d4ed8)",
+                      boxShadow: "0 6px 14px rgba(37, 99, 235, 0.22)",
+                    }}
+                  >
+                    <Icon name="droplet" size={22} />
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <h3
+                      style={{
+                        margin: "0 0 4px 0",
+                        color: "#0f172a",
+                        fontSize: "19px",
+                        lineHeight: 1.3,
+                        fontWeight: 800,
+                        letterSpacing: "-0.2px",
+                      }}
+                    >
+                      {isOutstandingMode ? (
+                        <>
+                          <Icon
+                            name="bloodDrop"
+                            size={15}
+                            style={{
+                              display: "inline-block",
+                              verticalAlign: "middle",
+                              marginRight: "4px",
+                            }}
+                          />
+                          อนุมัติจ่าย Outstanding เพิ่ม
+                        </>
+                      ) : (
+                        <>
+                          <Icon
+                            name="bolt"
+                            size={15}
+                            style={{
+                              display: "inline-block",
+                              verticalAlign: "middle",
+                              marginRight: "4px",
+                            }}
+                          />
+                          อนุมัติจัดจ่ายเลือด
+                        </>
+                      )}
+                    </h3>
+                    <div
+                      style={{
+                        color: "#64748b",
+                        fontSize: "12px",
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      ตรวจสอบจำนวน ระบุจำนวนที่จะจ่าย
+                      และสแกนถุงเลือดให้ครบก่อนยืนยัน
+                    </div>
+                  </div>
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: "12px",
+                    marginBottom: "12px",
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: "12px",
+                      fontWeight: 800,
+                      color: "#334155",
+                    }}
+                  >
+                    ขั้นตอนการจ่ายเลือด
+                  </div>
+                  <div
+                    style={{
+                      fontSize: "11px",
+                      color: "#1d4ed8",
+                      background: "#eff6ff",
+                      border: "1px solid #bfdbfe",
+                      borderRadius: "999px",
+                      padding: "5px 10px",
+                      fontWeight: 700,
+                    }}
+                  >
+                    สแกนต่อเนื่อง · บันทึกครั้งเดียว
+                  </div>
+                </div>
+                <div
+                  style={{
+                    marginBottom: "16px",
                     background: "#f8fafc",
                     padding: "16px",
-                    borderRadius: "8px",
+                    borderRadius: "14px",
                     border: "1px solid #e2e8f0",
                     textAlign: "left",
                     display: "flex",
                     flexDirection: "column",
-                    gap: "12px",
+                    gap: "16px",
                   }}
                 >
                   <div>
                     <label
                       style={{
-                        fontSize: "11px",
-                        fontWeight: "bold",
+                        fontSize: "12px",
+                        fontWeight: 800,
                         color: "#475569",
                         display: "block",
                         marginBottom: "4px",
                       }}
                     >
-                      📌 Step 1:{" "}
+                      <Icon
+                        name="clipboard"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      Step 1:{" "}
                       {isOutstandingMode
                         ? `จำนวนค้างจ่าย (${reqAmount} ถุง)`
                         : `จำนวนที่ขอเบิก (${reqAmount} ถุง)`}
@@ -4536,14 +7096,23 @@ th { background:#f3f4f6; }
                   <div>
                     <label
                       style={{
-                        fontSize: "11px",
-                        fontWeight: "bold",
+                        fontSize: "12px",
+                        fontWeight: 800,
                         color: "#166534",
                         display: "block",
                         marginBottom: "4px",
                       }}
                     >
-                      📌 Step 2:{" "}
+                      <Icon
+                        name="clipboard"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      Step 2:{" "}
                       {isOutstandingMode
                         ? "จำนวนที่จะจ่ายเพิ่ม"
                         : "อนุมัติจ่ายจริง & หมายเหตุ Outstanding"}
@@ -4575,10 +7144,11 @@ th { background:#f3f4f6; }
                         onChange={(e) => setOutstandingRemark(e.target.value)}
                         style={{
                           width: "100%",
-                          padding: "6px",
-                          borderRadius: "6px",
+                          padding: "10px 12px",
+                          borderRadius: "9px",
                           border: "1px solid #fdba74",
-                          fontSize: "11px",
+                          fontSize: "12px",
+                          boxSizing: "border-box",
                         }}
                       />
                     )}
@@ -4586,112 +7156,256 @@ th { background:#f3f4f6; }
                   <div>
                     <label
                       style={{
-                        fontSize: "11px",
-                        fontWeight: "bold",
+                        fontSize: "12px",
+                        fontWeight: 800,
                         color: "#ef4444",
                         display: "block",
                         marginBottom: "4px",
                       }}
                     >
-                      📌 Step 3: สแกนบาร์โค้ด ({scannedBags.length} /{" "}
+                      <Icon
+                        name="clipboard"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      Step 3: สแกนบาร์โค้ด ({scannedBags.length} /{" "}
                       {approvedQtyInput})
                     </label>
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         if (!currentBagInput.trim()) return;
-                        const cleanBag = currentBagInput.trim();
+                        const cleanBag = currentBagInput.trim().toUpperCase();
                         if (scannedBags.includes(cleanBag)) {
-                          showToast("⚠️ ซ้ำ");
+                          showToast(`⚠️ ถุง ${cleanBag} ถูกสแกนแล้ว`);
                           setCurrentBagInput("");
                           return;
                         }
-                        const updated = [...scannedBags, cleanBag];
-                        setScannedBags(updated);
-                        setCurrentBagInput("");
-                        if (updated.length === parseInt(approvedQtyInput, 10)) {
-                          const reqId =
-                            selectedRequest.id || selectedRequest.Id;
-
-                          if (isOutstandingMode) {
-                            fetch(
-                              `${apiBaseUrl}/api/BloodBank/requests/approve-outstanding/${reqId}`,
-                              {
-                                method: "POST",
-                                headers: { "Content-Type": "application/json" },
-                                body: JSON.stringify({ BagNumbers: updated }),
-                              },
-                            )
-                              .then(async (res) => {
-                                if (!res.ok) throw new Error(await res.text());
-                                return res.json();
-                              })
-                              .then((data) => {
-                                showToast(
-                                  data.message ||
-                                    "✅ อนุมัติจ่าย Outstanding เพิ่มสำเร็จ",
-                                );
-                                if (soundEnabled)
-                                  playNotificationSound("approved");
-                                setIsApproveModalOpen(false);
-                                setApproveMode("normal");
-                                setForceUpdateTick((p) => p + 1);
-                                if (typeof onRefreshHospitals === "function") {
-                                  onRefreshHospitals();
-                                }
-                              })
-                              .catch((err) =>
-                                showToast(
-                                  err.message ||
-                                    "❌ ไม่สามารถอนุมัติจ่าย Outstanding เพิ่มได้",
-                                ),
-                              );
-                          } else {
-                            handleApproveWithPayload(
-                              reqId,
-                              approvedQtyInput < reqAmount
-                                ? {
-                                    ApprovedQuantity: approvedQtyInput,
-                                    OutstandingRemark: outstandingRemark,
-                                    BagNumbers: updated,
-                                  }
-                                : { BagNumbers: updated, DeadlineHours: 48 },
-                              approvedQtyInput < reqAmount,
-                            );
-                            setIsApproveModalOpen(false);
-                          }
+                        if (scannedBags.length >= Number(approvedQtyInput)) {
+                          showToast(
+                            "⚠️ สแกนครบจำนวนแล้ว กรุณาตรวจสอบและกดยืนยันบันทึก",
+                          );
+                          setCurrentBagInput("");
+                          return;
                         }
+                        setScannedBags((previous) => [...previous, cleanBag]);
+                        setCurrentBagInput("");
                       }}
                     >
                       <input
                         type="text"
                         ref={bagInputRef}
-                        placeholder="ยิงบาร์โค้ดแล้วกด Enter..."
+                        placeholder="ยิงบาร์โค้ดต่อเนื่อง แล้วกด Enter..."
                         value={currentBagInput}
+                        disabled={
+                          scannedBags.length >= Number(approvedQtyInput)
+                        }
                         onChange={(e) => setCurrentBagInput(e.target.value)}
                         style={{
                           width: "100%",
                           padding: "8px",
-                          borderRadius: "6px",
-                          border: "2px solid #ef4444",
+                          borderRadius: "10px",
+                          border: "2px solid #cbd5e1",
                           textAlign: "center",
-                          fontWeight: "bold",
+                          fontWeight: 800,
+                          fontSize: "14px",
+                          padding: "12px",
+                          boxSizing: "border-box",
                         }}
                       />
                     </form>
+                    <div
+                      style={{
+                        marginTop: "10px",
+                        maxHeight: "160px",
+                        overflowY: "auto",
+                        border: "1px solid #dbe3ef",
+                        borderRadius: "10px",
+                        padding: "10px 12px",
+                        background: "#ffffff",
+                      }}
+                    >
+                      {scannedBags.length === 0 ? (
+                        <span style={{ color: "#64748b", fontSize: "11px" }}>
+                          ยังไม่มีถุงเลือดที่สแกน
+                        </span>
+                      ) : (
+                        scannedBags.map((bag, index) => (
+                          <div
+                            key={`${bag}-${index}`}
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "space-between",
+                              padding: "4px 0",
+                              fontSize: "12px",
+                              borderBottom:
+                                index === scannedBags.length - 1
+                                  ? "none"
+                                  : "1px solid #f1f5f9",
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontFamily: "monospace",
+                                fontWeight: "bold",
+                              }}
+                            >
+                              {index + 1}. {bag}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setScannedBags((previous) =>
+                                  previous.filter((item) => item !== bag),
+                                )
+                              }
+                              style={{
+                                border: "none",
+                                background: "#fee2e2",
+                                color: "#b91c1c",
+                                borderRadius: "4px",
+                                padding: "3px 7px",
+                                cursor: "pointer",
+                              }}
+                            >
+                              ลบ
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: "8px",
+                        fontSize: "11px",
+                        color:
+                          scannedBags.length === Number(approvedQtyInput)
+                            ? "#15803d"
+                            : "#64748b",
+                        fontWeight: "bold",
+                      }}
+                    >
+                      {scannedBags.length === Number(approvedQtyInput)
+                        ? "สแกนครบแล้ว — ตรวจสอบรายการและกดยืนยันบันทึก"
+                        : `สแกนแล้ว ${scannedBags.length} จาก ${approvedQtyInput} ถุง`}
+                    </div>
                   </div>
                 </div>
                 <div
                   style={{
                     display: "flex",
-                    justifyContent: "flex-end",
-                    gap: "10px",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "12px",
+                    paddingTop: "4px",
                   }}
                 >
+                  <button
+                    disabled={
+                      scannedBags.length !== Number(approvedQtyInput) ||
+                      Number(approvedQtyInput) <= 0
+                    }
+                    onClick={async () => {
+                      if (scannedBags.length !== Number(approvedQtyInput))
+                        return showToast(
+                          "⚠️ กรุณาสแกนให้ครบตามจำนวนก่อนยืนยัน",
+                        );
+                      const reqId = selectedRequest.id || selectedRequest.Id;
+                      try {
+                        if (isOutstandingMode) {
+                          const res = await apiFetch(
+                            `${apiBaseUrl}/api/BloodBank/requests/approve-outstanding/${reqId}`,
+                            {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify({ BagNumbers: scannedBags }),
+                            },
+                          );
+                          const data = await res.json().catch(() => ({}));
+                          if (!res.ok)
+                            throw new Error(
+                              data.message ||
+                                "ไม่สามารถอนุมัติจ่าย Outstanding เพิ่มได้",
+                            );
+                          showToast(
+                            data.message ||
+                              "✅ อนุมัติจ่าย Outstanding เพิ่มสำเร็จ",
+                          );
+                        } else {
+                          const isPartial =
+                            Number(approvedQtyInput) < Number(reqAmount);
+                          const endpoint = isPartial
+                            ? `${apiBaseUrl}/api/BloodBank/requests/approve-v2/${reqId}`
+                            : `${apiBaseUrl}/api/BloodBank/requests/approve/${reqId}`;
+                          const res = await apiFetch(endpoint, {
+                            method: isPartial ? "PUT" : "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify(
+                              isPartial
+                                ? {
+                                    ApprovedQuantity: Number(approvedQtyInput),
+                                    OutstandingRemark: outstandingRemark,
+                                    BagNumbers: scannedBags,
+                                  }
+                                : {
+                                    BagNumbers: scannedBags,
+                                    DeadlineHours: 48,
+                                  },
+                            ),
+                          });
+                          const data = await res.json().catch(() => ({}));
+                          if (!res.ok)
+                            throw new Error(
+                              data.message || "เกิดข้อผิดพลาดในการจ่ายเลือด",
+                            );
+                          showToast(
+                            data.message || "✅ บันทึกการจ่ายเลือดสำเร็จ",
+                          );
+                        }
+                        if (soundEnabled) playNotificationSound("approved");
+                        setIsApproveModalOpen(false);
+                        setApproveMode("normal");
+                        setScannedBags([]);
+                        setCurrentBagInput("");
+                        setForceUpdateTick((p) => p + 1);
+                        if (typeof onRefreshHospitals === "function")
+                          onRefreshHospitals();
+                      } catch (err) {
+                        showToast(`❌ ${err.message}`);
+                      }
+                    }}
+                    style={{
+                      height: "36px",
+                      padding: "0 16px",
+                      background:
+                        scannedBags.length === Number(approvedQtyInput) &&
+                        Number(approvedQtyInput) > 0
+                          ? "#16a34a"
+                          : "#cbd5e1",
+                      border: "none",
+                      borderRadius: "6px",
+                      cursor:
+                        scannedBags.length === Number(approvedQtyInput) &&
+                        Number(approvedQtyInput) > 0
+                          ? "pointer"
+                          : "not-allowed",
+                      fontWeight: "bold",
+                      color: "#fff",
+                    }}
+                  >
+                    ยืนยันบันทึกการจ่าย
+                  </button>
                   <button
                     onClick={() => {
                       setIsApproveModalOpen(false);
                       setApproveMode("normal");
+                      setScannedBags([]);
+                      setCurrentBagInput("");
                     }}
                     style={{
                       height: "36px",
@@ -4730,7 +7444,16 @@ th { background:#f3f4f6; }
                 fontSize: "16px",
               }}
             >
-              🛑 ระบุเหตุผลในการปฏิเสธคำขอ (สำหรับ HUB)
+              <Icon
+                name="warning"
+                size={17}
+                style={{
+                  display: "inline-block",
+                  verticalAlign: "middle",
+                  marginRight: "6px",
+                }}
+              />
+              ระบุเหตุผลในการปฏิเสธคำขอ (สำหรับ HUB)
             </h3>
             <textarea
               rows="3"
@@ -5004,7 +7727,16 @@ th { background:#f3f4f6; }
                   fontWeight: "bold",
                 }}
               >
-                📝 อัปเดตปริมาณโลหิตคงคลัง (ระบุจำนวนถุง)
+                <Icon
+                  name="clipboard"
+                  size={17}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "6px",
+                  }}
+                />
+                อัปเดตปริมาณโลหิตคงคลัง (ระบุจำนวนถุง)
               </h3>
               <button
                 onClick={() => setIsUpdateStockModalOpen(false)}
@@ -5039,7 +7771,16 @@ th { background:#f3f4f6; }
                       color: "#dc2626",
                     }}
                   >
-                    🩸 {pName}
+                    <Icon
+                      name="bloodDrop"
+                      size={15}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "4px",
+                      }}
+                    />
+                    {pName}
                   </h4>
                   <div
                     style={{
@@ -5126,7 +7867,16 @@ th { background:#f3f4f6; }
                   fontWeight: "bold",
                 }}
               >
-                💾 บันทึกยอดคลัง
+                <Icon
+                  name="save"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                บันทึกยอดคลัง
               </button>
             </div>
           </div>
@@ -5195,7 +7945,26 @@ th { background:#f3f4f6; }
                       color: "#0f172a",
                     }}
                   >
-                    🏥 {item.hospitalName} - 🩸 {item.productCode}
+                    <Icon
+                      name="hospital"
+                      size={14}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "3px",
+                      }}
+                    />
+                    {item.hospitalName} -{" "}
+                    <Icon
+                      name="bloodDrop"
+                      size={14}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "3px",
+                      }}
+                    />
+                    {item.productCode}
                   </div>
                   <div
                     style={{
@@ -5320,7 +8089,16 @@ th { background:#f3f4f6; }
                   cursor: "pointer",
                 }}
               >
-                💾 บันทึกเกณฑ์ขั้นต่ำ
+                <Icon
+                  name="save"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                บันทึกเกณฑ์ขั้นต่ำ
               </button>
             </div>
           </div>
@@ -5386,7 +8164,7 @@ function DashboardViewSettingModal({
     };
 
     // แก้ไข Endpoint ให้ตรงกับ Controller (save-dashboard-view)
-    fetch(`${apiBaseUrl}/api/BloodBank/user/save-dashboard-view`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/user/save-dashboard-view`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -5443,7 +8221,16 @@ function DashboardViewSettingModal({
           }}
         >
           <h3 style={{ margin: 0, color: "#0f172a", fontSize: "16px" }}>
-            👁️ ตั้งค่าการแสดงผลบนแดชบอร์ด
+            <Icon
+              name="eye"
+              size={17}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "6px",
+              }}
+            />
+            ตั้งค่าการแสดงผลบนแดชบอร์ด
           </h3>
           <button
             type="button"
@@ -5484,7 +8271,16 @@ function DashboardViewSettingModal({
               cursor: "pointer",
             }}
           >
-            🏥 ซ่อน/แสดง โรงพยาบาล
+            <Icon
+              name="hospital"
+              size={16}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "5px",
+              }}
+            />
+            ซ่อน/แสดง โรงพยาบาล
           </button>
           <button
             type="button"
@@ -5501,7 +8297,16 @@ function DashboardViewSettingModal({
               cursor: "pointer",
             }}
           >
-            🩸 ซ่อน/แสดง ผลิตภัณฑ์เลือด
+            <Icon
+              name="bloodDrop"
+              size={16}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "5px",
+              }}
+            />
+            ซ่อน/แสดง ผลิตภัณฑ์เลือด
           </button>
         </div>
 
@@ -5596,7 +8401,16 @@ function DashboardViewSettingModal({
                   const hId = h.hospitalId || h.id || h.HospitalId;
                   return (
                     <option key={hId} value={hId}>
-                      🏥 {h.hospitalName || h.name || h.HospitalName}
+                      <Icon
+                        name="hospital"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      {h.hospitalName || h.name || h.HospitalName}
                     </option>
                   );
                 })}
@@ -5640,7 +8454,16 @@ function DashboardViewSettingModal({
                         color: "#dc2626",
                       }}
                     >
-                      🩸 {pName}
+                      <Icon
+                        name="bloodDrop"
+                        size={15}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      {pName}
                     </span>
                     <input
                       type="checkbox"
@@ -5706,7 +8529,16 @@ function DashboardViewSettingModal({
               fontWeight: "bold",
             }}
           >
-            💾 บันทึกการตั้งค่า
+            <Icon
+              name="save"
+              size={16}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "5px",
+              }}
+            />
+            บันทึกการตั้งค่า
           </button>
         </div>
       </div>

@@ -68,6 +68,7 @@ export default function AssignPatientModal({
 
   return (
     <div
+      className="assign-patient-modal-responsive"
       style={{
         position: "fixed",
         top: 0,
@@ -84,6 +85,7 @@ export default function AssignPatientModal({
       }}
     >
       <div
+        className="assign-patient-modal-panel"
         style={{
           background: "#ffffff",
           padding: "24px",
@@ -309,6 +311,70 @@ export default function AssignPatientModal({
           </div>
         </form>
       </div>
+      <style>{`
+        .assign-patient-modal-responsive,
+        .assign-patient-modal-responsive * {
+          box-sizing: border-box;
+        }
+        .assign-patient-modal-responsive {
+          overflow-y: auto;
+          overscroll-behavior: contain;
+        }
+        .assign-patient-modal-panel {
+          width: min(100%, 460px) !important;
+          max-height: calc(100dvh - 32px);
+          overflow-y: auto;
+          overflow-x: hidden;
+          min-width: 0;
+        }
+        .assign-patient-modal-panel input,
+        .assign-patient-modal-panel textarea,
+        .assign-patient-modal-panel button {
+          max-width: 100%;
+        }
+        @media (max-width: 600px) {
+          .assign-patient-modal-responsive {
+            align-items: flex-start !important;
+            padding: 10px !important;
+          }
+          .assign-patient-modal-panel {
+            width: 100% !important;
+            max-width: 460px !important;
+            max-height: calc(100dvh - 20px);
+            padding: 16px !important;
+            border-radius: 12px !important;
+            margin: auto 0;
+          }
+          .assign-patient-modal-panel h3 {
+            font-size: 14px !important;
+            line-height: 1.4;
+          }
+          .assign-patient-modal-panel input,
+          .assign-patient-modal-panel textarea {
+            width: 100% !important;
+            min-width: 0;
+            font-size: 16px !important;
+          }
+          .assign-patient-modal-panel button {
+            min-height: 40px;
+            white-space: normal;
+          }
+          .assign-patient-modal-panel form > div[style*="grid-template-columns"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+          .assign-patient-modal-panel form > div[style*="justify-content: flex-end"] {
+            flex-wrap: wrap;
+          }
+        }
+        @media (max-width: 360px) {
+          .assign-patient-modal-panel {
+            padding: 12px !important;
+          }
+          .assign-patient-modal-panel form > div[style*="justify-content: flex-end"] button {
+            flex: 1 1 100%;
+          }
+        }
+      `}</style>
     </div>
   );
 }

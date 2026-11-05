@@ -20,7 +20,7 @@ function PendingRequestQueue({ apiBaseUrl, showToast, refreshTrigger }) {
   if (loading) return <div className="loading-text">กำลังโหลดคิวคำขอส่วนประกอบโลหิต...</div>;
 
   return (
-    <div className="tracking-section">
+    <div className="tracking-section pending-request-queue-responsive">
       <div className="section-header-modern">
         <h3 className="text-danger">🔴 คิวใบคำขอสนับสนุนโลหิตและผลทางคลินิกประจำวัน (รออนุมัติ)</h3>
       </div>
@@ -68,6 +68,82 @@ function PendingRequestQueue({ apiBaseUrl, showToast, refreshTrigger }) {
           </tbody>
         </table>
       </div>
+      <style>{`
+        .pending-request-queue-responsive,
+        .pending-request-queue-responsive * {
+          box-sizing: border-box;
+          min-width: 0;
+        }
+        .pending-request-queue-responsive {
+          width: 100%;
+          max-width: 100%;
+          overflow-wrap: anywhere;
+        }
+        .pending-request-queue-responsive .section-header-modern {
+          max-width: 100%;
+        }
+        .pending-request-queue-responsive .section-header-modern h3 {
+          line-height: 1.5;
+          overflow-wrap: anywhere;
+        }
+        .pending-request-queue-responsive .table-responsive-modern {
+          display: block;
+          width: 100%;
+          max-width: 100%;
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
+        }
+        .pending-request-queue-responsive .table-modern {
+          width: 100%;
+          max-width: 100%;
+        }
+        .pending-request-queue-responsive .table-modern th,
+        .pending-request-queue-responsive .table-modern td {
+          overflow-wrap: anywhere;
+          vertical-align: middle;
+        }
+        @media (max-width: 900px) {
+          .pending-request-queue-responsive .section-header-modern {
+            padding: 14px;
+          }
+          .pending-request-queue-responsive .section-header-modern h3 {
+            font-size: 16px;
+          }
+          .pending-request-queue-responsive .table-modern {
+            min-width: 720px;
+          }
+        }
+        @media (max-width: 600px) {
+          .pending-request-queue-responsive {
+            padding: 12px;
+            margin-left: 0;
+            margin-right: 0;
+          }
+          .pending-request-queue-responsive .section-header-modern {
+            padding: 10px;
+          }
+          .pending-request-queue-responsive .section-header-modern h3 {
+            font-size: 14px;
+            line-height: 1.45;
+          }
+          .pending-request-queue-responsive .table-responsive-modern {
+            margin-right: 0;
+            margin-left: 0;
+          }
+          .pending-request-queue-responsive .table-modern {
+            min-width: 680px;
+          }
+          .pending-request-queue-responsive .table-modern th,
+          .pending-request-queue-responsive .table-modern td {
+            padding: 9px 8px;
+            font-size: 12px;
+          }
+          .pending-request-queue-responsive .clinical-lab-values {
+            white-space: normal;
+            line-height: 1.6;
+          }
+        }
+      `}</style>
     </div>
   );
 }

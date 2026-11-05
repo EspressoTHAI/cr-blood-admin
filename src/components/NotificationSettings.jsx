@@ -39,7 +39,7 @@ function NotificationSettings({ user, apiBaseUrl, showToast }) {
     };
 
     return (
-        <div style={{ background: '#ffffff', padding: '20px', borderRadius: '12px', border: '1px solid #cbd5e1', marginBottom: '20px' }}>
+        <div className="notification-settings-responsive" style={{ background: '#ffffff', padding: '20px', borderRadius: '12px', border: '1px solid #cbd5e1', marginBottom: '20px' }}>
             <h3 style={{ margin: '0 0 15px 0', fontSize: '15px', color: '#0f172a' }}>
                 ⚙️ ตั้งค่าการแจ้งเตือนส่วนตัว (Oneplatform)
             </h3>
@@ -67,7 +67,7 @@ function NotificationSettings({ user, apiBaseUrl, showToast }) {
                         id="toggleAlert"
                         checked={isAlertOn}
                         onChange={(e) => setIsAlertOn(e.target.checked)}
-                        style={{ width: '16px', height: '16px', cursor: 'pointer' }}
+                        style={{ width: '16px', height: '16px', cursor: 'pointer', flexShrink: 0 }}
                     />
                     <label htmlFor="toggleAlert" style={{ fontSize: '13px', color: '#0f172a', cursor: 'pointer', fontWeight: '500' }}>
                         เปิดรับการแจ้งเตือน (ควรปิดเมื่อออกเวร/ไม่ได้ปฏิบัติงาน)
@@ -82,6 +82,58 @@ function NotificationSettings({ user, apiBaseUrl, showToast }) {
                     {isLoading ? "กำลังบันทึก..." : "💾 บันทึกการตั้งค่า"}
                 </button>
             </div>
+            <style>{`
+                .notification-settings-responsive,
+                .notification-settings-responsive * {
+                    box-sizing: border-box;
+                }
+                .notification-settings-responsive {
+                    width: 100%;
+                    max-width: 100%;
+                    min-width: 0;
+                    overflow-wrap: anywhere;
+                }
+                .notification-settings-responsive input[type="text"] {
+                    display: block;
+                    width: 100%;
+                    max-width: 100%;
+                    min-width: 0;
+                }
+                .notification-settings-responsive h3 {
+                    line-height: 1.5;
+                    overflow-wrap: anywhere;
+                }
+                .notification-settings-responsive button {
+                    max-width: 100%;
+                    white-space: normal;
+                    overflow-wrap: anywhere;
+                }
+                @media (max-width: 600px) {
+                    .notification-settings-responsive {
+                        padding: 14px !important;
+                        border-radius: 10px !important;
+                        margin-bottom: 14px !important;
+                    }
+                    .notification-settings-responsive h3 {
+                        font-size: 14px !important;
+                        margin-bottom: 12px !important;
+                    }
+                    .notification-settings-responsive input[type="text"] {
+                        font-size: 16px;
+                    }
+                    .notification-settings-responsive input[type="checkbox"] {
+                        width: 18px !important;
+                        height: 18px !important;
+                    }
+                    .notification-settings-responsive label[for="toggleAlert"] {
+                        line-height: 1.5;
+                    }
+                    .notification-settings-responsive button {
+                        width: 100% !important;
+                        min-height: 42px;
+                    }
+                }
+            `}</style>
         </div>
     );
 }

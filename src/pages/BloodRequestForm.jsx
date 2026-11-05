@@ -1,3 +1,5 @@
+import { apiFetch } from "../api/apiClient";
+import Icon from "../components/Icon";
 import { useState, useEffect } from "react";
 
 function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
@@ -78,7 +80,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
 
   // ดึงข้อมูลผลิตภัณฑ์โลหิต
   const loadBloodProducts = () => {
-    fetch(`${apiBaseUrl}/api/bloodbank/products`)
+    apiFetch(`${apiBaseUrl}/api/bloodbank/products`)
       .then((res) => {
         if (!res.ok) throw new Error("HTTP Status " + res.status);
         return res.json();
@@ -136,7 +138,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
   const handleRequestSubmit = (e) => {
     e.preventDefault();
 
-    if (requestForm.amount <= 0) {
+    if (requestForm.amount === "" || Number(requestForm.amount) <= 0 || !Number.isFinite(Number(requestForm.amount))) {
       showToast("⚠️ จำนวนยูนิตที่ขอเบิกต้องมากกว่า 0");
       return;
     }
@@ -265,7 +267,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       donors: cleanDonorsPayload,
     };
 
-    fetch(`${apiBaseUrl}/api/bloodbank/requests/create`, {
+    apiFetch(`${apiBaseUrl}/api/bloodbank/requests/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -310,7 +312,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
     }
 
     setIsSubmittingProduct(true);
-    fetch(`${apiBaseUrl}/api/bloodbank/products/create`, {
+    apiFetch(`${apiBaseUrl}/api/bloodbank/products/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -393,7 +395,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   gap: "8px",
                 }}
               >
-                👤 เบิกโลหิตสำหรับผู้ป่วย
+                <><Icon name="person" size={20} /> เบิกโลหิตสำหรับผู้ป่วย</>
               </button>
               <button
                 type="button"
@@ -416,7 +418,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   gap: "8px",
                 }}
               >
-                📦 เบิกโลหิตเพื่อสำรองคลัง (ยังไม่ระบุผู้ป่วย)
+                <><Icon name="package" size={20} /> เบิกโลหิตเพื่อสำรองคลัง (ยังไม่ระบุผู้ป่วย)</>
               </button>
             </div>
           </div>
@@ -437,7 +439,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 gap: "10px",
               }}
             >
-              <span>⚠️</span>
+              <Icon name="warning" size={20} />
               <span>
                 <strong>ข้อสังเกตทางคลินิก:</strong> ค่า Hb ของผู้ป่วยสูงกว่า
                 7.0 g/dL ({requestForm.hb} g/dL) กรุณาประเมินภาวะ Tissue Hypoxia
@@ -549,7 +551,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   >
                     <option value="Normal">Normal (เบิกปกติ)</option>
                     <option value="Emergency">
-                      🚨 Emergency (กรณีด่วนวิกฤตต้องใช้ทันที)
+                      Emergency (กรณีด่วนวิกฤตต้องใช้ทันที)
                     </option>
                   </select>
                 </div>
@@ -558,7 +560,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
               {/* MODULE 2 (v2.0): Allergy History Input */}
               <div className="input-block" style={{ marginTop: "15px" }}>
                 <label style={{ color: "#b45309", fontWeight: "bold" }}>
-                  ⚠️ ประวัติการแพ้เลือด / Blood Transfusion Reaction (ถ้ามี)
+                  <><Icon name="warning" size={18} /> ประวัติการแพ้เลือด / Blood Transfusion Reaction (ถ้ามี)</>
                 </label>
                 <input
                   type="text"
@@ -587,7 +589,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
               }}
             >
               <div className="form-section-title" style={{ marginTop: 0 }}>
-                📦 ข้อมูลสำหรับการขอเลือดเพื่อสำรองคลัง
+                <><Icon name="package" size={20} /> ข้อมูลสำหรับการขอเลือดเพื่อสำรองคลัง</>
               </div>
               <div className="input-block" style={{ marginBottom: "15px" }}>
                 <label style={{ fontWeight: "bold" }}>
@@ -719,7 +721,9 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                     onChange={(e) =>
                       setRequestForm({
                         ...requestForm,
-                        amount: parseInt(e.target.value) || 1,
+                        // Keep an empty value while the user edits (important on iOS).
+                        // Validation and integer conversion still happen on submit.
+                        amount: e.target.value,
                       })
                     }
                     className="form-control-modern"
@@ -765,7 +769,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                       fontWeight: "bold",
                     }}
                   >
-                    👥 ข้อมูลญาติผู้บริจาคโลหิตทดแทน (ถ้ามี)
+                    <><Icon name="users" size={20} /> ข้อมูลญาติผู้บริจาคโลหิตทดแทน (ถ้ามี)</>
                   </h4>
                   <span style={{ fontSize: "12px", color: "#64748b" }}>
                     ระบุได้หลายคนตามจริง
@@ -830,7 +834,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                               cursor: "pointer",
                             }}
                           >
-                            🗑️ ลบ
+                            <><Icon name="trash" size={15} /> ลบ</>
                           </button>
                         )}
                       </div>
@@ -1043,7 +1047,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                     gap: "6px",
                   }}
                 >
-                  ➕ เพิ่มผู้บริจาคโลหิตทดแทน
+                  <><Icon name="plus" size={16} /> เพิ่มผู้บริจาคโลหิตทดแทน</>
                 </button>
               </div>
             )}
@@ -1056,7 +1060,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 className="btn-submit-clinical-form"
                 style={{ marginTop: "30px" }}
               >
-                📨 ส่งคำขอสนับสนุนโลหิต
+                <><Icon name="outbox" size={18} /> ส่งคำขอสนับสนุนโลหิต</>
               </button>
 
               {/* Workflow ใต้ปุ่มส่งคำขอ */}
@@ -1078,7 +1082,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                     fontWeight: "bold",
                   }}
                 >
-                  📋 ขั้นตอนการดำเนินงานเครือข่าย (Workflow)
+                  <><Icon name="clipboard" size={16} /> ขั้นตอนการดำเนินงานเครือข่าย (Workflow)</>
                 </div>
                 <div
                   style={{
@@ -1101,13 +1105,13 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   textAlign: "center",
                 }}
               >
-                ⚠️ เมื่ออนุมัติแล้ว กรุณารับภายใน 48 ชั่วโมง
+                <><Icon name="warning" size={16} /> เมื่ออนุมัติแล้ว กรุณารับภายใน 48 ชั่วโมง</>
                 มิฉะนั้นระบบคืนคลังอัตโนมัติ
               </div>
             </div>
           ) : (
             <div className="role-warning-banner" style={{ marginTop: "20px" }}>
-              ⚠️ แจ้งเตือนสิทธิ์: บัญชีผู้จัดการคลังกลางจังหวัด (HUB_ADMIN)
+              <><Icon name="warning" size={18} /> แจ้งเตือนสิทธิ์: บัญชีผู้จัดการคลังกลางจังหวัด (HUB_ADMIN)</>
               มีหน้าที่พิจารณาอนุมัติจัดส่งโลหิตเท่านั้น
               ไม่ได้รับสิทธิ์ให้เขียนใบสั่งเบิกของตนเองได้
             </div>
@@ -1132,8 +1136,8 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 gap: "8px",
               }}
             >
-              ⚙️ ๔. ส่วนจัดการคลังข้อมูลส่วนประกอบโลหิตจังหวัด (สำหรับ HUB /
-              NODE ADMIN เท่านั้น)
+              <><Icon name="settings" size={18} /> ๔. ส่วนจัดการคลังข้อมูลส่วนประกอบโลหิตจังหวัด (สำหรับ HUB /
+              NODE ADMIN เท่านั้น)</>
             </div>
 
             <div
@@ -1152,7 +1156,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   color: "#334155",
                 }}
               >
-                ➕ เพิ่มชนิดส่วนประกอบโลหิตเข้าระบบเครือข่ายหลัก
+                <><Icon name="plus" size={18} /> เพิ่มชนิดส่วนประกอบโลหิตเข้าระบบเครือข่ายหลัก</>
               </h4>
 
               <form
@@ -1242,9 +1246,15 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                     fontSize: "13px",
                   }}
                 >
-                  {isSubmittingProduct
-                    ? "⌛ กำลังบันทึก..."
-                    : "➕ บันทึกลงตาราง Database"}
+                  {isSubmittingProduct ? (
+                    <>
+                      <Icon name="hourglass" size={15} /> กำลังบันทึก...
+                    </>
+                  ) : (
+                    <>
+                      <Icon name="plus" size={15} /> บันทึกลงตาราง Database
+                    </>
+                  )}
                 </button>
               </form>
             </div>
@@ -1258,8 +1268,10 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   fontWeight: "600",
                 }}
               >
-                📋 รายชื่อผลิตภัณฑ์ที่เปิดใช้งานปัจจุบันในระบบเครือข่าย (
-                {bloodProducts.length} รายการ)
+                <>
+                  <Icon name="clipboard" size={15} /> รายชื่อผลิตภัณฑ์ที่เปิดใช้งานปัจจุบันในระบบเครือข่าย (
+                  {bloodProducts.length} รายการ)
+                </>
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
                 {bloodProducts.map((p) => (
@@ -1275,7 +1287,9 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                       border: "1px solid #bae6fd",
                     }}
                   >
-                    📦 <strong>{p.productCode}</strong>: {p.productName}
+                    <>
+                      <Icon name="package" size={14} /> <strong>{p.productCode}</strong>: {p.productName}
+                    </>
                   </span>
                 ))}
               </div>
@@ -1319,7 +1333,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 gap: "8px",
               }}
             >
-              📋 แนวทางปฏิบัติ (Guideline) เครือข่ายคลังโลหิต
+              <><Icon name="clipboard" size={20} /> แนวทางปฏิบัติ (Guideline) เครือข่ายคลังโลหิต</>
             </h3>
             <div
               style={{
@@ -1346,7 +1360,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 overflowY: "auto",
               }}
             >
-              <strong>📌 โปรดตรวจสอบเกณฑ์การเบิกโลหิตก่อนยืนยัน:</strong>
+              <strong><Icon name="pin" size={16} /> โปรดตรวจสอบเกณฑ์การเบิกโลหิตก่อนยืนยัน:</strong>
               <ol style={{ paddingLeft: "20px", margin: "5px 0 0 0" }}>
                 <li>
                   กรณี <b>Hb {">"} 7.0 g/dL</b>{" "}
@@ -1433,12 +1447,113 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   fontWeight: "bold",
                 }}
               >
-                🚀 ยืนยันส่งใบคำขอเบิก
+                <><Icon name="rocket" size={18} /> ยืนยันส่งใบคำขอเบิก</>
               </button>
             </div>
           </div>
         </div>
       )}
+      <style>{`
+        /* Responsive-only rules: keep existing form logic and inline styles intact. */
+        .tab-core,
+        .tab-core .form-container-white-modern,
+        .tab-core .clinical-blood-form {
+          min-width: 0;
+          max-width: 100%;
+          box-sizing: border-box;
+        }
+
+        .tab-core .clinical-blood-form input,
+        .tab-core .clinical-blood-form select,
+        .tab-core .clinical-blood-form textarea,
+        .tab-core .clinical-blood-form button {
+          max-width: 100%;
+          box-sizing: border-box;
+        }
+
+        .tab-core .clinical-blood-form input,
+        .tab-core .clinical-blood-form select,
+        .tab-core .clinical-blood-form textarea {
+          min-width: 0;
+        }
+
+        .tab-core .clinical-blood-form [style*="grid-template-columns: 2fr 1fr 1fr"],
+        .tab-core .clinical-blood-form [style*="grid-template-columns: 1fr 1fr 1fr"] {
+          min-width: 0;
+        }
+
+        @media (max-width: 768px) {
+          .tab-core .form-header-title-box {
+            overflow-wrap: anywhere;
+          }
+
+          .tab-core .clinical-blood-form [style*="grid-template-columns: 2fr 1fr 1fr"],
+          .tab-core .clinical-blood-form [style*="grid-template-columns: 1fr 1fr 1fr"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+
+          .tab-core .clinical-blood-form [style*="grid-template-columns: 1fr 1fr"] {
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+          }
+
+          .tab-core .clinical-blood-form input,
+          .tab-core .clinical-blood-form select,
+          .tab-core .clinical-blood-form textarea {
+            font-size: 16px;
+          }
+
+          .tab-core .clinical-blood-form button {
+            overflow-wrap: anywhere;
+          }
+        }
+
+        @media (max-width: 480px) {
+          .tab-core .form-header-title-box {
+            padding-left: 12px;
+            padding-right: 12px;
+          }
+
+          .tab-core .form-title-main {
+            font-size: 18px;
+            line-height: 1.4;
+            overflow-wrap: anywhere;
+          }
+
+          .tab-core .form-title-sub {
+            font-size: 12px;
+            line-height: 1.5;
+            overflow-wrap: anywhere;
+          }
+
+          .tab-core .clinical-blood-form [style*="grid-template-columns: 1fr 1fr"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+
+          .tab-core .clinical-blood-form [style*="width: 120px"] {
+            width: 100% !important;
+          }
+
+          .tab-core .clinical-blood-form button {
+            min-height: 40px;
+          }
+        }
+
+        @media (max-width: 600px) {
+          .tab-core > div[style*="position: fixed"] {
+            padding: max(12px, env(safe-area-inset-top)) 12px max(12px, env(safe-area-inset-bottom));
+            overflow-y: auto;
+            box-sizing: border-box;
+          }
+
+          .tab-core > div[style*="position: fixed"] > div {
+            width: 100% !important;
+            max-width: 550px;
+            max-height: calc(100dvh - 24px);
+            overflow-y: auto;
+            box-sizing: border-box;
+          }
+        }
+      `}</style>
     </div>
   );
 }

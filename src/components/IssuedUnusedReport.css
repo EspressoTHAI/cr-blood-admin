@@ -1,0 +1,50 @@
+/* รายงานถุงที่จ่ายแล้วยังไม่มีบันทึกการใช้ — scope ทั้งหมดด้วย .iur-root */
+.iur-root { --iur-ink: #1e293b; --iur-muted: #64748b; --iur-line: #e2e8f0; display: grid; gap: 16px; min-width: 0; color: var(--iur-ink); }
+.iur-root .iur-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 20px; }
+.iur-root .iur-heading p { margin: 6px 0 0; padding: 10px 12px; border-left: 3px solid #5b7190; border-radius: 6px; background: #f4f7fa; color: #334155; font-size: 13px; line-height: 1.55; }
+.iur-root .iur-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--iur-line); border-radius: 10px; background: #f8fafc; }
+.iur-root .iur-filters label { display: grid; gap: 5px; min-width: 150px; color: #475569; font-size: 12px; font-weight: 600; }
+.iur-root .iur-filters input, .iur-root .iur-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--iur-ink); font: inherit; font-size: 13px; }
+.iur-root .iur-filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 8px 13px; border: 1px solid #1d4ed8; border-radius: 7px; background: #1d4ed8; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.iur-root .iur-filters button.iur-secondary { border-color: #cbd5e1; background: #fff; color: #334155; }
+.iur-root .iur-filters button:disabled { opacity: .55; cursor: not-allowed; }
+.iur-root .iur-scope { margin: 0; color: var(--iur-muted); font-size: 12px; }
+.iur-root .iur-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.iur-root .iur-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px; border: 1px solid var(--iur-line); border-top: 3px solid #94a3b8; border-radius: 12px; background: #fff; }
+.iur-root .iur-card > span { display: flex; align-items: center; gap: 6px; color: #475569; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.iur-root .iur-card strong { font-size: 22px; line-height: 1.15; }
+.iur-root .iur-card small { color: var(--iur-muted); font-size: 11px; line-height: 1.45; }
+.iur-root .iur-card-total { border-top-color: #1d4ed8; }
+.iur-root .iur-card-transfused { border-top-color: #2f855a; }
+.iur-root .iur-card-expiredUnused { border-top-color: #c05621; }
+.iur-root .iur-card-inDateUnused { border-top-color: #2b6cb0; }
+.iur-root .iur-card-other { border-top-color: #718096; }
+.iur-root .iur-other-list { margin: 2px 0 0; padding-left: 16px; color: #475569; font-size: 11px; }
+.iur-root .iur-panel, .iur-root .iur-limitations { min-width: 0; padding: 18px; border: 1px solid var(--iur-line); border-radius: 12px; background: #fff; }
+.iur-root .iur-panel h3, .iur-root .iur-limitations h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 16px; }
+.iur-root .iur-help { margin: -4px 0 8px; color: var(--iur-muted); font-size: 12px; }
+.iur-root .iur-table-scroll { overflow-x: auto; border: 1px solid var(--iur-line); border-radius: 10px; }
+.iur-root .iur-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+.iur-root .iur-table th, .iur-root .iur-table td { padding: 9px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: top; }
+.iur-root .iur-table thead th { background: #f5f8fc; color: #475569; font-weight: 700; white-space: nowrap; }
+.iur-root .iur-number { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.iur-root .iur-sub { display: block; color: var(--iur-muted); font-size: 11px; font-weight: 400; }
+.iur-root .iur-tag { display: inline-block; padding: 3px 8px; border: 1px solid #d3dbe4; border-radius: 99px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.iur-root .iur-tag-transfused { border-color: #a9dcc2; background: #e6f6ee; color: #1d6b47; }
+.iur-root .iur-tag-expiredUnused { border-color: #f2c39b; background: #fff1e6; color: #8a3e0f; }
+.iur-root .iur-tag-inDateUnused { border-color: #b7d0ee; background: #ebf3fd; color: #24518a; }
+.iur-root .iur-estimated { display: inline-block; margin-left: 6px; padding: 1px 7px; border: 1px dashed #94a3b8; border-radius: 99px; color: #475569; font-size: 10px; font-weight: 600; white-space: nowrap; }
+.iur-root .iur-warning { margin-bottom: 10px; padding: 10px 12px; border: 1px solid #f1dfad; border-radius: 9px; background: #fff9e9; color: #755715; font-size: 12px; }
+.iur-root .iur-limitations { border-color: #e7d9b0; background: #fffbef; }
+.iur-root .iur-limitations ul { margin: 0; padding-left: 20px; color: #5b4a17; font-size: 13px; line-height: 1.6; }
+.iur-root .iur-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; color: var(--iur-muted); text-align: center; font-size: 13px; }
+.iur-root .iur-loading { padding: 16px; color: var(--iur-muted); text-align: center; }
+.iur-root .iur-error { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid #fecaca; border-radius: 9px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+
+@media (max-width: 1100px) { .iur-root .iur-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 768px) {
+  .iur-root .iur-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .iur-root .iur-filters { flex-direction: column; align-items: stretch; }
+  .iur-root .iur-filters label, .iur-root .iur-filters button { width: 100%; }
+  .iur-root .iur-panel, .iur-root .iur-limitations { padding: 14px; }
+}

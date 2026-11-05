@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios'; // หรือใช้ fetch ตามที่คุณถนัด
+import Icon from "../components/Icon";
 
 const UpdateStockForm = () => {
     // สมมติว่าเราดึง hospitalId มาจาก Token หรือ Context ของผู้ใช้งานที่ล็อกอิน
@@ -54,13 +55,19 @@ const UpdateStockForm = () => {
     };
 
     return (
-        <div className="container mx-auto p-4">
+        <div className="container mx-auto p-4 update-stock-form-responsive">
             <h2 className="text-2xl font-bold mb-4">อัปเดตปริมาณโลหิตคงคลัง (ระบุจำนวนถุง)</h2>
             <form onSubmit={handleSubmit} className="space-y-6">
                 
                 {/* Section สำหรับ PRC */}
                 <div className="bg-white p-4 rounded-lg shadow border border-red-200">
-                    <h3 className="text-xl font-semibold text-red-600 mb-3">🩸 PRC</h3>
+                    <h3
+                        className="text-xl font-semibold text-red-600 mb-3"
+                        style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}
+                    >
+                        <Icon name="bloodDrop" size={20} />
+                        <span>PRC</span>
+                    </h3>
                     <div className="grid grid-cols-4 gap-4">
                         {['O', 'A', 'B', 'AB'].map(group => (
                             <div key={`PRC-${group}`} className="text-center">
@@ -80,7 +87,13 @@ const UpdateStockForm = () => {
 
                 {/* Section สำหรับ FFP */}
                 <div className="bg-white p-4 rounded-lg shadow border border-red-200">
-                    <h3 className="text-xl font-semibold text-red-600 mb-3">🩸 FFP</h3>
+                    <h3
+                        className="text-xl font-semibold text-red-600 mb-3"
+                        style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}
+                    >
+                        <Icon name="bloodDrop" size={20} />
+                        <span>FFP</span>
+                    </h3>
                     <div className="grid grid-cols-4 gap-4">
                         {['O', 'A', 'B', 'AB'].map(group => (
                             <div key={`FFP-${group}`} className="text-center">
@@ -103,10 +116,82 @@ const UpdateStockForm = () => {
                         type="submit" 
                         className="bg-red-600 text-white font-bold py-3 px-8 rounded-lg hover:bg-red-700 transition"
                     >
-                        บันทึกอัปเดตยอดคลัง
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: "7px" }}>
+                            <Icon name="save" size={17} />
+                            <span>บันทึกอัปเดตยอดคลัง</span>
+                        </span>
                     </button>
                 </div>
             </form>
+            <style>{`
+                .update-stock-form-responsive,
+                .update-stock-form-responsive * {
+                    box-sizing: border-box;
+                }
+                .update-stock-form-responsive {
+                    width: 100%;
+                    max-width: 100%;
+                    min-width: 0;
+                }
+                .update-stock-form-responsive h2 {
+                    overflow-wrap: anywhere;
+                    line-height: 1.4;
+                }
+                .update-stock-form-responsive form > div.bg-white {
+                    min-width: 0;
+                }
+                .update-stock-form-responsive input[type="number"] {
+                    min-width: 0;
+                    min-height: 42px;
+                }
+                .update-stock-form-responsive button[type="submit"] {
+                    max-width: 100%;
+                    min-height: 44px;
+                    white-space: normal;
+                }
+                @media (max-width: 640px) {
+                    .update-stock-form-responsive {
+                        padding: 0.75rem;
+                    }
+                    .update-stock-form-responsive h2 {
+                        font-size: 1.25rem;
+                        margin-bottom: 1rem;
+                    }
+                    .update-stock-form-responsive form {
+                        gap: 1rem;
+                    }
+                    .update-stock-form-responsive form > div.bg-white {
+                        padding: 0.875rem;
+                    }
+                    .update-stock-form-responsive .grid.grid-cols-4 {
+                        grid-template-columns: repeat(2, minmax(0, 1fr));
+                        gap: 0.75rem;
+                    }
+                    .update-stock-form-responsive label {
+                        margin-bottom: 0.375rem;
+                        font-size: 0.875rem;
+                    }
+                    .update-stock-form-responsive input[type="number"] {
+                        padding: 0.5rem;
+                        font-size: 1rem;
+                    }
+                    .update-stock-form-responsive button[type="submit"] {
+                        width: 100%;
+                        padding: 0.75rem 1rem;
+                    }
+                }
+                @media (max-width: 360px) {
+                    .update-stock-form-responsive {
+                        padding: 0.5rem;
+                    }
+                    .update-stock-form-responsive form > div.bg-white {
+                        padding: 0.625rem;
+                    }
+                    .update-stock-form-responsive .grid.grid-cols-4 {
+                        gap: 0.5rem;
+                    }
+                }
+            `}</style>
         </div>
     );
 };

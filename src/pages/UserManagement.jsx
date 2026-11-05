@@ -1,4 +1,6 @@
+import { apiFetch } from "../api/apiClient";
 import { useState, useEffect } from "react";
+import Icon from "../components/Icon";
 
 function UserManagement({
   apiBaseUrl,
@@ -18,6 +20,12 @@ function UserManagement({
   // 🎯 States สำหรับจัดการผู้ใช้งาน (Users)
   const [users, setUsers] = useState([]);
   const [loadingUser, setLoadingUser] = useState(false);
+  const [pendingUsers, setPendingUsers] = useState([]);
+
+  // ค้นหาและแบ่งหน้ารายชื่อผู้ใช้งาน (เพิ่มเฉพาะส่วน Users)
+  const [userSearch, setUserSearch] = useState("");
+  const [userPage, setUserPage] = useState(1);
+  const usersPerPage = 10;
 
   // 🌟 เพิ่มสเตทควบคุมการสลับโหมด ลงทะเบียน / แก้ไขข้อมูล
   const [isEditing, setIsEditing] = useState(false);
@@ -46,14 +54,60 @@ function UserManagement({
   // 🚀 ฟังก์ชันดึงข้อมูลบัญชีรายชื่อทั้งหมด
   // ==========================================
   const fetchUsers = () => {
-    fetch(`${apiBaseUrl}/api/bloodbank/users`)
+    apiFetch(`${apiBaseUrl}/api/bloodbank/users`)
       .then((res) => res.json())
       .then((data) => setUsers(data))
       .catch((err) => console.error("Error fetching users:", err));
   };
 
+  const fetchPendingUsers = () => {
+    apiFetch(`${apiBaseUrl}/api/user/pending`)
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => setPendingUsers(Array.isArray(data) ? data : []))
+      .catch((err) => console.error("Error fetching pending users:", err));
+  };
+
+  const approvePendingUser = (user, role) => {
+    const hospitalId = window.prompt(
+      "ระบุ Hospital ID ที่จะกำหนดให้ผู้ใช้ (เว้นว่างได้)",
+      user.hospitalId || "",
+    );
+    if (hospitalId === null) return;
+    apiFetch(`${apiBaseUrl}/api/user/${user.id}/approve`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        role,
+        hospitalId: hospitalId === "" ? null : parseInt(hospitalId),
+      }),
+    })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || "ไม่สามารถอนุมัติได้");
+        showToast(`✅ อนุมัติ ${user.firstName} ${user.lastName} สำเร็จ`);
+        fetchPendingUsers();
+        fetchUsers();
+      })
+      .catch((err) => showToast(`❌ ${err.message}`));
+  };
+
+  const rejectPendingUser = (user) => {
+    if (!window.confirm(`ยืนยันการปฏิเสธ ${user.firstName} ${user.lastName}?`))
+      return;
+    apiFetch(`${apiBaseUrl}/api/user/${user.id}/reject`, { method: "PUT" })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.message || "ไม่สามารถปฏิเสธได้");
+        showToast("ปฏิเสธผู้ใช้งานเรียบร้อย");
+        fetchPendingUsers();
+        fetchUsers();
+      })
+      .catch((err) => showToast(`❌ ${err.message}`));
+  };
+
   useEffect(() => {
     fetchUsers();
+    fetchPendingUsers();
   }, []);
 
   // ==========================================
@@ -107,7 +161,7 @@ function UserManagement({
 
     const method = isEditing ? "PUT" : "POST";
 
-    fetch(url, {
+    apiFetch(url, {
       method: method,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -186,7 +240,7 @@ function UserManagement({
         `⚠️ ยืนยันคำสั่งลบ: คุณต้องการลบบัญชี "${username}" ออกจากระบบถาวรใช่หรือไม่?`,
       )
     ) {
-      fetch(`${apiBaseUrl}/api/bloodbank/users/${userId}`, {
+      apiFetch(`${apiBaseUrl}/api/bloodbank/users/${userId}`, {
         method: "DELETE",
       })
         .then(async (res) => {
@@ -211,7 +265,7 @@ function UserManagement({
     }
 
     setLoadingHospital(true);
-    fetch(`${apiBaseUrl}/api/bloodbank/hospitals/create`, {
+    apiFetch(`${apiBaseUrl}/api/bloodbank/hospitals/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -252,7 +306,16 @@ function UserManagement({
             fontWeight: "bold",
           }}
         >
-          👑 ศูนย์ (HUB)
+          <Icon
+            name="crown"
+            size={14}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "4px",
+            }}
+          />
+          ศูนย์ (HUB)
         </span>
       );
     if (cleanRole === "NODE_ADMIN")
@@ -267,7 +330,16 @@ function UserManagement({
             fontWeight: "bold",
           }}
         >
-          🛡️ แม่ข่าย (NODE)
+          <Icon
+            name="shield"
+            size={14}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "4px",
+            }}
+          />
+          แม่ข่าย (NODE)
         </span>
       );
     return (
@@ -281,7 +353,16 @@ function UserManagement({
           fontWeight: "bold",
         }}
       >
-        🏥 ลูกข่าย (COM)
+        <Icon
+          name="hospital"
+          size={14}
+          style={{
+            display: "inline-block",
+            verticalAlign: "middle",
+            marginRight: "4px",
+          }}
+        />
+        ลูกข่าย (COM)
       </span>
     );
   };
@@ -306,11 +387,50 @@ function UserManagement({
     );
   };
 
+  // กรองรายชื่อจากไอดี บัญชี ชื่อ-นามสกุล สิทธิ์ และโรงพยาบาล
+  const filteredUsers = users.filter((u) => {
+    const targetHospitalId = u.hospitalId || u.hospital_id;
+    const hosp = hospitals.find(
+      (h) => String(h.hospitalId || h.id) === String(targetHospitalId),
+    );
+    const searchText = [
+      u.id,
+      u.username,
+      u.firstname,
+      u.first_name,
+      u.lastname,
+      u.last_name,
+      u.role,
+      targetHospitalId,
+      hosp?.hospitalName,
+      hosp?.name,
+    ]
+      .filter((value) => value !== null && value !== undefined)
+      .join(" ")
+      .toLowerCase();
+
+    return searchText.includes(userSearch.trim().toLowerCase());
+  });
+  const userTotalPages = Math.ceil(filteredUsers.length / usersPerPage);
+  const paginatedUsers = filteredUsers.slice(
+    (userPage - 1) * usersPerPage,
+    userPage * usersPerPage,
+  );
+
   return (
-    <div className="tab-core">
+    <div className="tab-core user-management-responsive">
       <div className="page-title-row" style={{ marginBottom: "20px" }}>
         <h2 style={{ margin: 0, fontSize: "18px", color: "#1e293b" }}>
-          ⚙️ ระบบบริหารจัดการข้อมูลและสิทธิ์ผู้ใช้งานเครือข่าย (Admin Panel)
+          <Icon
+            name="settings"
+            size={18}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "6px",
+            }}
+          />
+          ระบบบริหารจัดการข้อมูลและสิทธิ์ผู้ใช้งานเครือข่าย (Admin Panel)
         </h2>
       </div>
 
@@ -337,7 +457,43 @@ function UserManagement({
             cursor: "pointer",
           }}
         >
-          👥 จัดการบัญชีผู้ใช้ ({users.length})
+          <Icon
+            name="users"
+            size={16}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "5px",
+            }}
+          />
+          จัดการบัญชีผู้ใช้ ({users.length})
+        </button>
+        <button
+          onClick={() => {
+            setActiveSubTab("pending");
+            fetchPendingUsers();
+          }}
+          style={{
+            padding: "8px 16px",
+            fontSize: "14px",
+            fontWeight: "bold",
+            background: activeSubTab === "pending" ? "#f59e0b" : "transparent",
+            color: activeSubTab === "pending" ? "#fff" : "#64748b",
+            border: "none",
+            borderRadius: "8px",
+            cursor: "pointer",
+          }}
+        >
+          <Icon
+            name="hourglass"
+            size={16}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "5px",
+            }}
+          />
+          รออนุมัติ ({pendingUsers.length})
         </button>
         <button
           onClick={() => setActiveSubTab("hospitals")}
@@ -353,7 +509,16 @@ function UserManagement({
             cursor: "pointer",
           }}
         >
-          🏥 จัดการโรงพยาบาล ({hospitals?.length || 0})
+          <Icon
+            name="hospital"
+            size={16}
+            style={{
+              display: "inline-block",
+              verticalAlign: "middle",
+              marginRight: "5px",
+            }}
+          />
+          จัดการโรงพยาบาล ({hospitals?.length || 0})
         </button>
       </div>
 
@@ -387,9 +552,33 @@ function UserManagement({
                   paddingBottom: "8px",
                 }}
               >
-                {isEditing
-                  ? "📝 แก้ไขข้อมูลเจ้าหน้าที่ระบบ"
-                  : "🔐 ลงทะเบียนผู้ใช้ใหม่"}
+                {isEditing ? (
+                  <>
+                    <Icon
+                      name="edit"
+                      size={16}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "5px",
+                      }}
+                    />
+                    แก้ไขข้อมูลเจ้าหน้าที่ระบบ
+                  </>
+                ) : (
+                  <>
+                    <Icon
+                      name="lock"
+                      size={16}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "5px",
+                      }}
+                    />
+                    ลงทะเบียนผู้ใช้ใหม่
+                  </>
+                )}
               </h3>
               <form onSubmit={handleRegisterSubmit}>
                 <div style={{ marginBottom: "12px" }}>
@@ -557,7 +746,11 @@ function UserManagement({
                     inputMode="numeric"
                     maxLength="13"
                     required
-                    onInvalid={(e) => e.currentTarget.setCustomValidity("กรุณากรอกเลขประจำตัวประชาชน 13 หลัก")}
+                    onInvalid={(e) =>
+                      e.currentTarget.setCustomValidity(
+                        "กรุณากรอกเลขประจำตัวประชาชน 13 หลัก",
+                      )
+                    }
                     onInput={(e) => e.currentTarget.setCustomValidity("")}
                     value={registerForm.nationId}
                     onChange={(e) =>
@@ -626,7 +819,16 @@ function UserManagement({
                       fontWeight: "500",
                     }}
                   >
-                    🏢 สังกัดโรงพยาบาล (Hospital Mapping) *
+                    <Icon
+                      name="building"
+                      size={14}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "5px",
+                      }}
+                    />
+                    สังกัดโรงพยาบาล (Hospital Mapping) *
                   </label>
                   <select
                     value={registerForm.hospitalId}
@@ -669,7 +871,16 @@ function UserManagement({
                       fontWeight: "bold",
                     }}
                   >
-                    🔑 Oneplatform Token ส่วนบุคคล
+                    <Icon
+                      name="key"
+                      size={14}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "5px",
+                      }}
+                    />
+                    Oneplatform Token ส่วนบุคคล
                   </label>
                   <input
                     type="text"
@@ -739,11 +950,35 @@ function UserManagement({
                       cursor: "pointer",
                     }}
                   >
-                    {loadingUser
-                      ? "กำลังบันทึก..."
-                      : isEditing
-                        ? "💾 ยืนยันบันทึกการแก้ไข"
-                        : "➕ บันทึกข้อมูลและสร้างผู้ใช้งาน"}
+                    {loadingUser ? (
+                      "กำลังบันทึก..."
+                    ) : isEditing ? (
+                      <>
+                        <Icon
+                          name="save"
+                          size={15}
+                          style={{
+                            display: "inline-block",
+                            verticalAlign: "middle",
+                            marginRight: "5px",
+                          }}
+                        />
+                        ยืนยันบันทึกการแก้ไข
+                      </>
+                    ) : (
+                      <>
+                        <Icon
+                          name="plus"
+                          size={15}
+                          style={{
+                            display: "inline-block",
+                            verticalAlign: "middle",
+                            marginRight: "5px",
+                          }}
+                        />
+                        บันทึกข้อมูลและสร้างผู้ใช้งาน
+                      </>
+                    )}
                   </button>
                   {isEditing && (
                     <button
@@ -760,7 +995,16 @@ function UserManagement({
                         cursor: "pointer",
                       }}
                     >
-                      ✖ ยกเลิก
+                      <Icon
+                        name="close"
+                        size={14}
+                        style={{
+                          display: "inline-block",
+                          verticalAlign: "middle",
+                          marginRight: "4px",
+                        }}
+                      />
+                      ยกเลิก
                     </button>
                   )}
                 </div>
@@ -778,7 +1022,16 @@ function UserManagement({
                 marginBottom: "15px",
               }}
             >
-              🔒 <strong>ข้อความระบบ:</strong> เฉพาะผู้ใช้สิทธิ์ระดับ{" "}
+              <Icon
+                name="lock"
+                size={14}
+                style={{
+                  display: "inline-block",
+                  verticalAlign: "middle",
+                  marginRight: "4px",
+                }}
+              />
+              <strong>ข้อความระบบ:</strong> เฉพาะผู้ใช้สิทธิ์ระดับ{" "}
               <strong>HUB_ADMIN (ผู้จัดการคลังใหญ่)</strong>{" "}
               เท่านั้นที่ได้รับอนุญาตสิทธิ์ให้เข้าถึงระบบการจัดการสมาชิกเครือข่ายจังหวัด
             </div>
@@ -804,8 +1057,66 @@ function UserManagement({
               }}
             >
               <h3 style={{ margin: 0, fontSize: "14px", color: "#334155" }}>
-                📋 ทะเบียนบัญชีผู้ใช้งานระบบคลังโลหิต
+                <Icon
+                  name="clipboard"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                ทะเบียนบัญชีผู้ใช้งานระบบคลังโลหิต
               </h3>
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  gap: "12px",
+                  flexWrap: "wrap",
+                  marginTop: "12px",
+                }}
+              >
+                <div style={{ position: "relative", flex: "1 1 280px", maxWidth: "420px" }}>
+                  <input
+                    type="search"
+                    value={userSearch}
+                    onChange={(e) => {
+                      setUserSearch(e.target.value);
+                      setUserPage(1);
+                    }}
+                    placeholder="ค้นหาผู้ใช้ ชื่อ-นามสกุล สิทธิ์ หรือโรงพยาบาล..."
+                    aria-label="ค้นหาบัญชีผู้ใช้งาน"
+                    style={{
+                      width: "100%",
+                      boxSizing: "border-box",
+                      padding: "9px 12px 9px 34px",
+                      border: "1px solid #cbd5e1",
+                      borderRadius: "8px",
+                      fontSize: "13px",
+                      outline: "none",
+                      background: "#fff",
+                    }}
+                  />
+                  <span
+                    style={{
+                      position: "absolute",
+                      left: "11px",
+                      top: "50%",
+                      transform: "translateY(-50%)",
+                      color: "#64748b",
+                      pointerEvents: "none",
+                      fontSize: "15px",
+                    }}
+                  >
+                    ⌕
+                  </span>
+                </div>
+                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                  พบ {filteredUsers.length} บัญชี
+                </span>
+              </div>
             </div>
             <div style={{ overflowX: "auto" }}>
               <table
@@ -828,7 +1139,7 @@ function UserManagement({
                   </tr>
                 </thead>
                 <tbody>
-                  {users.map((u) => {
+                  {paginatedUsers.map((u) => {
                     const targetHospitalId = u.hospitalId || u.hospital_id;
                     const hosp = hospitals.find(
                       (h) => (h.hospitalId || h.id) === targetHospitalId,
@@ -894,9 +1205,37 @@ function UserManagement({
                                   fontWeight: "bold",
                                 }}
                               >
-                                {currentAlertStatus
-                                  ? "🟢 เปิดเตือน"
-                                  : "🔴 ปิดเตือน"}
+                                {currentAlertStatus ? (
+                                  <>
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        width: "8px",
+                                        height: "8px",
+                                        borderRadius: "50%",
+                                        background: "#16a34a",
+                                        marginRight: "4px",
+                                        verticalAlign: "middle",
+                                      }}
+                                    />
+                                    เปิดเตือน
+                                  </>
+                                ) : (
+                                  <>
+                                    <span
+                                      style={{
+                                        display: "inline-block",
+                                        width: "8px",
+                                        height: "8px",
+                                        borderRadius: "50%",
+                                        background: "#dc2626",
+                                        marginRight: "4px",
+                                        verticalAlign: "middle",
+                                      }}
+                                    />
+                                    ปิดเตือน
+                                  </>
+                                )}
                               </span>
                             </div>
                           ) : (
@@ -931,7 +1270,16 @@ function UserManagement({
                                   fontWeight: "bold",
                                 }}
                               >
-                                📝 แก้ไข
+                                <Icon
+                                  name="edit"
+                                  size={14}
+                                  style={{
+                                    display: "inline-block",
+                                    verticalAlign: "middle",
+                                    marginRight: "4px",
+                                  }}
+                                />
+                                แก้ไข
                               </button>
                               <button
                                 onClick={() =>
@@ -948,7 +1296,16 @@ function UserManagement({
                                   fontWeight: "bold",
                                 }}
                               >
-                                🗑️ ลบ
+                                <Icon
+                                  name="trash"
+                                  size={14}
+                                  style={{
+                                    display: "inline-block",
+                                    verticalAlign: "middle",
+                                    marginRight: "4px",
+                                  }}
+                                />
+                                ลบ
                               </button>
                             </div>
                           </td>
@@ -956,24 +1313,246 @@ function UserManagement({
                       </tr>
                     );
                   })}
-                  {users.length === 0 && (
+                  {filteredUsers.length === 0 && (
                     <tr>
                       <td
                         colSpan={isHubAdmin ? "6" : "5"}
                         style={{ textAlign: "center", padding: "20px" }}
                       >
-                        ยังไม่มีข้อมูลบัญชีผู้ใช้
+                        {users.length === 0
+                          ? "ยังไม่มีข้อมูลบัญชีผู้ใช้"
+                          : "ไม่พบผู้ใช้งานที่ตรงกับคำค้นหา"}
                       </td>
                     </tr>
                   )}
                 </tbody>
               </table>
             </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                gap: "12px",
+                flexWrap: "wrap",
+                padding: "12px 16px",
+                borderTop: "1px solid #e2e8f0",
+                background: "#f8fafc",
+                borderRadius: "0 0 12px 12px",
+              }}
+            >
+              <span style={{ fontSize: "12px", color: "#475569" }}>
+                แสดง {filteredUsers.length === 0 ? 0 : (userPage - 1) * usersPerPage + 1}
+                –{Math.min(userPage * usersPerPage, filteredUsers.length)}
+                {" จาก "}{filteredUsers.length} รายการ
+              </span>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                <button
+                  type="button"
+                  disabled={userPage <= 1}
+                  onClick={() => setUserPage((page) => Math.max(1, page - 1))}
+                  style={{
+                    padding: "7px 12px",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "6px",
+                    background: userPage <= 1 ? "#e2e8f0" : "#fff",
+                    color: "#334155",
+                    cursor: userPage <= 1 ? "not-allowed" : "pointer",
+                  }}
+                >
+                  ก่อนหน้า
+                </button>
+                <span style={{ fontSize: "12px", color: "#334155", minWidth: "75px", textAlign: "center" }}>
+                  หน้า {userPage} / {userTotalPages || 1}
+                </span>
+                <button
+                  type="button"
+                  disabled={userTotalPages === 0 || userPage >= userTotalPages}
+                  onClick={() => setUserPage((page) => Math.min(userTotalPages, page + 1))}
+                  style={{
+                    padding: "7px 12px",
+                    border: "1px solid #cbd5e1",
+                    borderRadius: "6px",
+                    background: userTotalPages === 0 || userPage >= userTotalPages ? "#e2e8f0" : "#fff",
+                    color: "#334155",
+                    cursor: userTotalPages === 0 || userPage >= userTotalPages ? "not-allowed" : "pointer",
+                  }}
+                >
+                  ถัดไป
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
 
       {/* 🟢 ส่วนที่ 2: จัดการเครือข่ายโรงพยาบาล (HOSPITALS) */}
+      {activeSubTab === "pending" && (
+        <div
+          style={{
+            background: "#fff",
+            padding: "20px",
+            borderRadius: "12px",
+            border: "1px solid #e2e8f0",
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>
+            <Icon
+              name="hourglass"
+              size={18}
+              style={{
+                display: "inline-block",
+                verticalAlign: "middle",
+                marginRight: "5px",
+              }}
+            />
+            รายชื่อผู้รออนุมัติ
+          </h3>
+          {!isHubAdmin ? (
+            <p>
+              <Icon
+                name="prohibited"
+                size={15}
+                style={{
+                  display: "inline-block",
+                  verticalAlign: "middle",
+                  marginRight: "5px",
+                }}
+              />
+              คุณไม่มีสิทธิ์อนุมัติผู้ใช้งาน
+            </p>
+          ) : pendingUsers.length === 0 ? (
+            <p>ไม่มีผู้ใช้งานที่รอการอนุมัติ</p>
+          ) : (
+            <div style={{ overflowX: "auto" }}>
+              <table
+                style={{
+                  width: "100%",
+                  borderCollapse: "collapse",
+                  fontSize: "13px",
+                }}
+              >
+                <thead>
+                  <tr style={{ background: "#f8fafc" }}>
+                    <th style={{ padding: 8, textAlign: "left" }}>ชื่อ</th>
+                    <th style={{ padding: 8, textAlign: "left" }}>
+                      Provider ID
+                    </th>
+                    <th style={{ padding: 8, textAlign: "left" }}>ตำแหน่ง</th>
+                    <th style={{ padding: 8, textAlign: "left" }}>HCODE</th>
+                    <th style={{ padding: 8 }}>จัดการ</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pendingUsers.map((u) => (
+                    <tr key={u.id} style={{ borderTop: "1px solid #e2e8f0" }}>
+                      {/* ชื่อ */}
+                      <td style={{ padding: 8 }}>
+                        {u.firstName} {u.lastName}
+                        <br />
+                        <small>{u.providerEmail || "-"}</small>
+                      </td>
+
+                      {/* Provider ID */}
+                      <td style={{ padding: 8 }}>
+                        {u.providerId || u.providerAccountId || "-"}
+                      </td>
+
+                      {/* ตำแหน่ง */}
+                      <td style={{ padding: 8 }}>
+                        {u.providerPosition || "-"}
+                      </td>
+
+                      {/* HCODE */}
+                      <td style={{ padding: 8 }}>{u.providerHcode || "-"}</td>
+
+                      {/* จัดการ */}
+                      <td
+                        style={{
+                          padding: 8,
+                          textAlign: "center",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        <button
+                          onClick={() =>
+                            approvePendingUser(u, "COMMUNITY_ADMIN")
+                          }
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 6,
+                            marginRight: 6,
+                            padding: "7px 12px",
+                            border: "1px solid #16a34a",
+                            borderRadius: 7,
+                            background: "#f0fdf4",
+                            color: "#15803d",
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                          }}
+                        >
+                          <Icon name="check" size={14} />
+                          Approve Community
+                        </button>
+
+                        <button
+                          onClick={() => approvePendingUser(u, "NODE_ADMIN")}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 6,
+                            marginRight: 6,
+                            padding: "7px 12px",
+                            border: "1px solid #2563eb",
+                            borderRadius: 7,
+                            background: "#eff6ff",
+                            color: "#1d4ed8",
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                          }}
+                        >
+                          <Icon name="check" size={14} />
+                          Approve Node
+                        </button>
+
+                        <button
+                          onClick={() => rejectPendingUser(u)}
+                          style={{
+                            display: "inline-flex",
+                            alignItems: "center",
+                            justifyContent: "center",
+                            gap: 6,
+                            padding: "7px 12px",
+                            border: "1px solid #dc2626",
+                            borderRadius: 7,
+                            background: "#fef2f2",
+                            color: "#b91c1c",
+                            fontSize: 12,
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            boxShadow: "0 1px 2px rgba(0,0,0,0.06)",
+                          }}
+                        >
+                          <Icon name="close" size={14} />
+                          Reject
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
       {activeSubTab === "hospitals" && (
         <div
           style={{
@@ -1002,7 +1581,16 @@ function UserManagement({
                 paddingBottom: "8px",
               }}
             >
-              🏥 เพิ่มสถานพยาบาลใหม่
+              <Icon
+                name="hospital"
+                size={16}
+                style={{
+                  display: "inline-block",
+                  verticalAlign: "middle",
+                  marginRight: "5px",
+                }}
+              />
+              เพิ่มสถานพยาบาลใหม่
             </h3>
             <form onSubmit={handleHospitalSubmit}>
               <div style={{ marginBottom: "12px" }}>
@@ -1080,9 +1668,22 @@ function UserManagement({
                   cursor: "pointer",
                 }}
               >
-                {loadingHospital
-                  ? "กำลังบันทึกข้อมูล..."
-                  : "💾 บันทึกโรงพยาบาลเข้าสู่ระบบ"}
+                {loadingHospital ? (
+                  "กำลังบันทึกข้อมูล..."
+                ) : (
+                  <>
+                    <Icon
+                      name="save"
+                      size={15}
+                      style={{
+                        display: "inline-block",
+                        verticalAlign: "middle",
+                        marginRight: "5px",
+                      }}
+                    />
+                    บันทึกโรงพยาบาลเข้าสู่ระบบ
+                  </>
+                )}
               </button>
             </form>
           </div>
@@ -1101,7 +1702,16 @@ function UserManagement({
               }}
             >
               <h3 style={{ margin: 0, fontSize: "14px", color: "#334155" }}>
-                🏥 รายชื่อโรงพยาบาลในเครือข่ายจังหวัด
+                <Icon
+                  name="hospital"
+                  size={16}
+                  style={{
+                    display: "inline-block",
+                    verticalAlign: "middle",
+                    marginRight: "5px",
+                  }}
+                />
+                รายชื่อโรงพยาบาลในเครือข่ายจังหวัด
               </h3>
             </div>
             <div style={{ maxHeight: "480px", overflowY: "auto" }}>
@@ -1136,6 +1746,82 @@ function UserManagement({
           </div>
         </div>
       )}
+      <style>{`
+        .user-management-responsive {
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+          box-sizing: border-box;
+          overflow-wrap: anywhere;
+        }
+        .user-management-responsive *,
+        .user-management-responsive *::before,
+        .user-management-responsive *::after {
+          box-sizing: border-box;
+        }
+        .user-management-responsive input,
+        .user-management-responsive select,
+        .user-management-responsive textarea,
+        .user-management-responsive button {
+          max-width: 100%;
+        }
+        .user-management-responsive input,
+        .user-management-responsive select,
+        .user-management-responsive textarea {
+          min-width: 0;
+        }
+        .user-management-responsive .table-container-white,
+        .user-management-responsive table {
+          max-width: 100%;
+        }
+        .user-management-responsive .table-container-white {
+          min-width: 0;
+        }
+        @media (max-width: 900px) {
+          .user-management-responsive [style*="grid-template-columns"] {
+            grid-template-columns: minmax(0, 1fr) !important;
+          }
+          .user-management-responsive [style*="display: flex"] {
+            flex-wrap: wrap;
+          }
+        }
+        @media (max-width: 600px) {
+          .user-management-responsive {
+            padding: 12px !important;
+          }
+          .user-management-responsive h2 {
+            font-size: 18px !important;
+            line-height: 1.35;
+          }
+          .user-management-responsive h3,
+          .user-management-responsive h4 {
+            line-height: 1.4;
+            overflow-wrap: anywhere;
+          }
+          .user-management-responsive input:not([type="checkbox"]):not([type="radio"]),
+          .user-management-responsive select,
+          .user-management-responsive textarea {
+            width: 100%;
+            font-size: 16px;
+          }
+          .user-management-responsive button {
+            min-height: 40px;
+            white-space: normal;
+            overflow-wrap: anywhere;
+          }
+          .user-management-responsive .table-container-white {
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+          }
+          .user-management-responsive table {
+            min-width: 520px;
+          }
+          .user-management-responsive [style*="padding: 20px"],
+          .user-management-responsive [style*="padding: 24px"] {
+            padding: 14px !important;
+          }
+        }
+      `}</style>
     </div>
   );
 }

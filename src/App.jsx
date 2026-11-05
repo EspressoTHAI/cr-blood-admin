@@ -26,15 +26,28 @@ import Inventory from "./pages/Inventory";
 import UserManagement from "./pages/UserManagement";
 import PatientRefillView from "./pages/PatientRefillView";
 import Reports from "./pages/Reports";
+import Icon from "./components/Icon";
+import PushNotificationSettings from "./components/PushNotificationSettings";
+import {
+  apiFetch,
+  API_BASE_URL,
+  AUTH_STORAGE_KEY,
+  clearAuthSession,
+  isTokenExpired,
+} from "./api/apiClient";
+
+const isTokenValid = (token) => Boolean(token) && !isTokenExpired(token);
 
 function App() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [currentUser, setCurrentUser] = useState({
+    id: null,
     username: "",
     firstName: "",
     role: "",
     hospitalId: 1,
   });
+  const [authToken, setAuthToken] = useState(null);
   const [currentTab, setCurrentTab] = useState("dashboard");
   const [toastMessage, setToastMessage] = useState("");
   const [barcodeQuery, setBarcodeQuery] = useState("");
@@ -46,23 +59,96 @@ function App() {
   const [exchangeBadgeCount, setExchangeBadgeCount] = useState(0);
 
   const [visibleHospitals, setVisibleHospitals] = useState({});
-  const API_BASE_URL = "http://localhost:5122";
+
+  //const API_BASE_URL =
+  // window.APP_CONFIG?.API_BASE_URL || "http://localhost:5122";
 
   const showToast = (msg) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(""), 4000);
   };
 
+  /**
+   * ตรวจสอบ 401 จาก API
+   * ถ้า Token หมดอายุ/ไม่ถูกต้อง ให้ล้าง Session และกลับ Login
+   */
+  const handleUnauthorized = () => {
+    clearAuthSession();
+
+    setAuthToken(null);
+    setIsLoggedIn(false);
+    setCurrentUser({
+      id: null,
+      username: "",
+      firstName: "",
+      role: "",
+      hospitalId: 1,
+    });
+
+    showToast("🔒 Session หมดอายุ กรุณาเข้าสู่ระบบใหม่");
+  };
+
+  // =========================================================
+  // Restore JWT Session หลัง Refresh / F5
+  // =========================================================
+  useEffect(() => {
+    try {
+      const savedSession = localStorage.getItem(AUTH_STORAGE_KEY);
+
+      if (!savedSession) return;
+
+      const session = JSON.parse(savedSession);
+
+      if (!session?.token || !session?.user) {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        return;
+      }
+
+      if (!isTokenValid(session.token)) {
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        return;
+      }
+
+      setAuthToken(session.token);
+      setCurrentUser(session.user);
+      setIsLoggedIn(true);
+    } catch (error) {
+      console.error("Unable to restore authentication session:", error);
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+    }
+  }, []);
+
+  // =========================================================
+  // Global 401 handler from apiClient
+  // =========================================================
+  useEffect(() => {
+    const onUnauthorized = () => {
+      handleUnauthorized();
+    };
+
+    window.addEventListener("crhrbu:unauthorized", onUnauthorized);
+    return () =>
+      window.removeEventListener("crhrbu:unauthorized", onUnauthorized);
+  }, []);
+
   // 🟢 ฟังก์ชันดึงยอด Unread ของระบบส่งต่อเติมเลือด
   const fetchRefillUnreadCount = () => {
     const hospId = currentUser.hospitalId || 1;
-    fetch(`${API_BASE_URL}/api/BloodBank/patient-refill/inbox/${hospId}`)
+
+    apiFetch(`${API_BASE_URL}/api/BloodBank/patient-refill/inbox/${hospId}`, {})
       .then((res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
         if (!res.ok) throw new Error("ดึงข้อมูล unread ไม่สำเร็จ");
         return res.json();
       })
       .then((data) => {
-        setRefillUnreadCount(data.unreadCount || 0);
+        if (data) {
+          setRefillUnreadCount(data.unreadCount || 0);
+        }
       })
       .catch((err) => console.error("Error fetching refill unread:", err));
   };
@@ -70,34 +156,60 @@ function App() {
   // 🟢 ฟังก์ชันดึงยอดประกาศแลกเปลี่ยนเลือดจาก รพ. อื่นเพื่อแสดง Badge
   const fetchExchangeBadgeCount = () => {
     const hospId = currentUser.hospitalId || 1;
-    fetch(`${API_BASE_URL}/api/BloodBank/exchange/feed/${hospId}`)
-      .then((res) => res.json())
+
+    apiFetch(`${API_BASE_URL}/api/BloodBank/exchange/feed/${hospId}`, {})
+      .then((res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
+        if (!res.ok) throw new Error("ดึงข้อมูล exchange badge ไม่สำเร็จ");
+        return res.json();
+      })
       .then((data) => {
-        setExchangeBadgeCount((data || []).length);
+        if (data) {
+          setExchangeBadgeCount((data || []).length);
+        }
       })
       .catch((err) => console.error("Error fetching exchange badge:", err));
   };
 
   const fetchPendingRequests = () => {
-    fetch(`${API_BASE_URL}/api/BloodBank/requests/pending`)
+    apiFetch(`${API_BASE_URL}/api/BloodBank/requests/pending`, {})
       .then((res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
         if (!res.ok) throw new Error("ไม่สามารถดึงข้อมูลคำขอเบิกได้");
         return res.json();
       })
-      .then((data) => setRequests(data))
+      .then((data) => {
+        if (data) setRequests(data);
+      })
       .catch((err) => console.error("Error requests:", err));
   };
 
   const fetchRealHospitalsStock = () => {
-    fetch(`${API_BASE_URL}/api/BloodBank/stock/summary`)
+    apiFetch(`${API_BASE_URL}/api/BloodBank/stock/summary`, {})
       .then(async (res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+
         if (!res.ok) {
           const errText = await res.text();
           throw new Error(errText || "ไม่สามารถดึงข้อมูลคลังรวมจังหวัดได้");
         }
+
         return res.json();
       })
-      .then((data) => setHospitals(data))
+      .then((data) => {
+        if (data) setHospitals(data);
+      })
       .catch((err) => {
         console.error("Error fetching hospitals stock:", err);
         showToast("⚠️ ไม่สามารถดึงข้อมูลสรุปคลังเลือดรวมระดับจังหวัดได้");
@@ -105,14 +217,13 @@ function App() {
   };
 
   useEffect(() => {
-    if (isLoggedIn) {
+    if (isLoggedIn && authToken) {
       fetchPendingRequests();
       fetchRealHospitalsStock();
       fetchRefillUnreadCount();
       fetchExchangeBadgeCount();
 
-      // 🔄 Polling ข้อมูลหลักทุก 5 วินาที เพื่อให้สถานะจากเครื่องอื่น
-      // อัปเดตโดยไม่ต้องสลับหน้า
+      // 🔄 Polling ข้อมูลหลักทุก 5 วินาที
       const timer = setInterval(() => {
         fetchPendingRequests();
         fetchRealHospitalsStock();
@@ -122,16 +233,22 @@ function App() {
 
       return () => clearInterval(timer);
     }
-  }, [isLoggedIn]);
+  }, [isLoggedIn, authToken, currentUser.hospitalId]);
 
   const handleApproveRequestWithBags = (id, patientName, bagIds) => {
     const payload = { BagNumbers: bagIds };
-    fetch(`${API_BASE_URL}/api/BloodBank/requests/approve/${id}`, {
+
+    apiFetch(`${API_BASE_URL}/api/BloodBank/requests/approve/${id}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     })
       .then(async (res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          throw new Error("Session หมดอายุ");
+        }
+
         if (!res.ok) throw new Error(await res.text());
         return res.json();
       })
@@ -139,6 +256,7 @@ function App() {
         showToast(
           `⚡ อนุมัติจัดจ่ายโลหิตให้เคสคุณ ${patientName} และหักยอดคลังเรียบร้อย!`,
         );
+
         setRequests((prev) =>
           prev.map((req) =>
             req.id === id
@@ -146,17 +264,22 @@ function App() {
               : req,
           ),
         );
+
         fetchRealHospitalsStock();
       })
       .catch((err) => showToast(`❌ เกิดข้อผิดพลาด: ${err.message}`));
   };
 
   const handleReceiveRequest = (id, patientName) => {
-    fetch(`${API_BASE_URL}/api/BloodBank/requests/receive/${id}`, {
+    apiFetch(`${API_BASE_URL}/api/BloodBank/requests/receive/${id}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
     })
       .then(async (res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          throw new Error("Session หมดอายุ");
+        }
+
         if (!res.ok) throw new Error(await res.text());
         return res.json();
       })
@@ -166,9 +289,11 @@ function App() {
             req.id === id ? { ...req, status: "Received" } : req,
           ),
         );
+
         showToast(
           `✅ ตรวจรับถุงโลหิตเข้าคลังย่อย รพ.ปลายทาง สำเร็จ! เคสคุณ ${patientName}`,
         );
+
         fetchRealHospitalsStock();
       })
       .catch((err) =>
@@ -176,23 +301,74 @@ function App() {
       );
   };
 
-  const handleLoginSuccess = (userData) => {
-    setCurrentUser({
-      id: userData.id || userData.Id,
-      username: userData.username || userData.Username,
+  // =========================================================
+  // Login Success
+  // รองรับ JWT Response ใหม่:
+  // { token, tokenType, expiresAt, user: {...} }
+  // =========================================================
+  const handleLoginSuccess = (loginResponse) => {
+    const token = loginResponse?.token;
+    const userData = loginResponse?.user;
+
+    if (!token || !userData) {
+      console.error("Invalid login response:", loginResponse);
+      showToast("❌ ไม่พบข้อมูล Session จากระบบ กรุณาเข้าสู่ระบบใหม่");
+      return;
+    }
+
+    if (!isTokenValid(token)) {
+      console.error("Received invalid or expired JWT");
+      showToast("❌ Token ที่ได้รับไม่ถูกต้องหรือหมดอายุ");
+      return;
+    }
+
+    const normalizedUser = {
+      id: userData.id || userData.Id || null,
+      username: userData.username || userData.Username || "",
       firstName:
         userData.firstName || userData.FirstName || "เจ้าหน้าที่เทคนิคการแพทย์",
-      role: userData.role || userData.Role,
+      role: userData.role || userData.Role || "",
       hospitalId:
-        userData.hospitalId || userData.hospital_id || userData.HospitalId,
-    });
+        userData.hospitalId || userData.hospital_id || userData.HospitalId || 1,
+    };
+
+    const session = {
+      token,
+      tokenType: loginResponse.tokenType || "Bearer",
+      expiresAt: loginResponse.expiresAt || null,
+      user: normalizedUser,
+    };
+
+    // เก็บเฉพาะ Token + ข้อมูล Session
+    // ห้ามเก็บ Password
+    localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(session));
+
+    setAuthToken(token);
+    setCurrentUser(normalizedUser);
     setIsLoggedIn(true);
-    showToast(`🔓 ยินดีต้อนรับเข้าสู่ระบบบริหารจัดการคลังโลหิตจังหวัดเชียงราย`);
+
+    showToast("🔓 ยินดีต้อนรับเข้าสู่ระบบบริหารจัดการคลังโลหิตจังหวัดเชียงราย");
   };
 
   const handleLogout = () => {
+    clearAuthSession();
+
+    setAuthToken(null);
     setIsLoggedIn(false);
-    setCurrentUser({ username: "", firstName: "", role: "", hospitalId: 1 });
+    setCurrentTab("dashboard");
+    setRequests([]);
+    setHospitals([]);
+    setRefillUnreadCount(0);
+    setExchangeBadgeCount(0);
+
+    setCurrentUser({
+      id: null,
+      username: "",
+      firstName: "",
+      role: "",
+      hospitalId: 1,
+    });
+
     showToast("🔒 ออกจากระบบคลังโลหิตเรียบร้อยแล้ว");
   };
 
@@ -210,26 +386,149 @@ function App() {
     <div className="admin-root-container">
       {toastMessage && <div className="global-toast-ui">{toastMessage}</div>}
 
-      <nav className="top-navbar">
+      <nav className="top-navbar" aria-label="แถบข้อมูลผู้ใช้งานและระบบ">
         <div className="brand-section">
-          <div className="logo-icon">🧊 CRHRBU</div>
+          <div
+            className="logo-icon"
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+            }}
+          >
+            <Icon name="building" size={28} />
+            <span>CRHRBU</span>
+          </div>
           <div className="breadcrumbs">
             ระบบแผงควบคุมสารสนเทศคลังโลหิตส่วนกลางจังหวัดเชียงราย
           </div>
         </div>
+
         <div className="top-right-controls">
-          <div className="status-text-badge">
-            👤 เจ้าหน้าที่ประจำการ: <strong>{currentUser.firstName}</strong> |
-            ระดับสิทธิ์:{" "}
-            <span className="role-highlight-text">{currentUser.role}</span>
+          <style>{`
+            /* User badge: one compact row on desktop, responsive layout on smaller screens. */
+            .crhrbu-user-badge {
+              box-sizing: border-box;
+              display: inline-flex;
+              align-items: center;
+              gap: 8px;
+              padding: 6px 12px;
+              min-width: 0;
+              max-width: 100%;
+              overflow-wrap: normal;
+            }
+            .crhrbu-user-badge > :first-child {
+              flex-shrink: 0;
+            }
+            .crhrbu-user-badge .user-badge-content {
+              display: flex;
+              flex-direction: row;
+              align-items: center;
+              gap: 8px;
+              min-width: 0;
+              line-height: 1.35;
+              white-space: nowrap;
+            }
+            .crhrbu-user-badge .user-badge-line {
+              display: inline-flex;
+              align-items: center;
+              gap: 5px;
+              min-width: 0;
+              white-space: nowrap;
+              flex-shrink: 0;
+            }
+            .crhrbu-user-badge .user-badge-divider {
+              display: inline-block;
+              width: 1px;
+              height: 14px;
+              background-color: rgba(255, 255, 255, 0.25);
+              flex-shrink: 0;
+            }
+            .crhrbu-user-badge .user-badge-name {
+              display: inline-block;
+              min-width: 0;
+              max-width: 180px;
+              overflow: hidden;
+              text-overflow: ellipsis;
+              white-space: nowrap;
+            }
+            .crhrbu-user-badge .role-highlight-text {
+              display: inline-block;
+              flex-shrink: 0;
+              white-space: nowrap;
+              word-break: keep-all;
+              overflow-wrap: normal;
+              padding: 2px 7px;
+              line-height: 1.25;
+            }
+            @media (max-width: 1199px) {
+              .crhrbu-user-badge {
+                padding: 6px 10px;
+              }
+              .crhrbu-user-badge .user-badge-content {
+                flex-direction: column;
+                align-items: flex-start;
+                gap: 3px;
+                font-size: 13px;
+                white-space: normal;
+              }
+              .crhrbu-user-badge .user-badge-divider {
+                display: none;
+              }
+              .crhrbu-user-badge .user-badge-name {
+                max-width: 160px;
+              }
+            }
+            @media (max-width: 600px) {
+              .crhrbu-user-badge {
+                width: 100%;
+                padding: 8px 10px;
+              }
+              .crhrbu-user-badge .user-badge-content {
+                font-size: 12px;
+                gap: 2px;
+              }
+              .crhrbu-user-badge .user-badge-line {
+                max-width: 100%;
+              }
+              .crhrbu-user-badge .user-badge-name {
+                max-width: 140px;
+              }
+            }
+          `}</style>
+          <div className="status-text-badge crhrbu-user-badge">
+            <Icon name="person" size={16} />
+            <div className="user-badge-content">
+              <div className="user-badge-line">
+                <span>เจ้าหน้าที่:</span>
+                <strong className="user-badge-name">{currentUser.firstName}</strong>
+              </div>
+              <span className="user-badge-divider" aria-hidden="true" />
+              <div className="user-badge-line">
+                <span>Role:</span>
+                <span className="role-highlight-text">{currentUser.role}</span>
+              </div>
+            </div>
           </div>
-          <button className="logout-btn" onClick={handleLogout}>
-            🔒 ออกจากระบบ
+
+          <PushNotificationSettings showToast={showToast} />
+
+          <button
+            className="logout-btn"
+            onClick={handleLogout}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              gap: "6px",
+            }}
+          >
+            <Icon name="lock" size={16} /> ออกจากระบบ
           </button>
         </div>
       </nav>
 
-      <div className="main-wrapper">
+      <main className="main-wrapper" aria-label="พื้นที่ทำงานหลัก">
         <Sidebar
           currentTab={currentTab}
           setCurrentTab={setCurrentTab}
@@ -237,7 +536,7 @@ function App() {
           exchangeBadgeCount={exchangeBadgeCount}
         />
 
-        <section className="white-content-card">
+        <section className="white-content-card" aria-label="เนื้อหาหน้าปัจจุบัน">
           {currentTab === "dashboard" && (
             <Dashboard
               user={currentUser}
@@ -248,8 +547,10 @@ function App() {
               visibleHospitals={visibleHospitals}
               setVisibleHospitals={setVisibleHospitals}
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               onRefreshHospitals={fetchRealHospitalsStock}
               onRefreshRequests={fetchPendingRequests}
+              setCurrentTab={setCurrentTab}
             />
           )}
 
@@ -257,6 +558,7 @@ function App() {
             <BloodRequestForm
               user={currentUser}
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               showToast={showToast}
               onFormSuccess={() => setCurrentTab("dashboard")}
             />
@@ -269,6 +571,7 @@ function App() {
               user={currentUser}
               hospitals={hospitals}
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               showToast={showToast}
               onActionRefresh={fetchRealHospitalsStock}
               requests={requests}
@@ -282,18 +585,26 @@ function App() {
               user={currentUser}
               hospitals={hospitals}
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               showToast={showToast}
               onRefreshUnread={fetchRefillUnreadCount}
             />
           )}
 
           {currentTab === "reports" && (
-            <Reports apiBaseUrl={API_BASE_URL} showToast={showToast} />
+            <Reports
+              apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
+              showToast={showToast}
+              currentUser={currentUser}
+              hospitals={hospitals}
+            />
           )}
 
           {currentTab === "users" && (
             <UserManagement
               apiBaseUrl={API_BASE_URL}
+              authToken={authToken}
               showToast={showToast}
               currentUser={currentUser}
               hospitals={hospitals}
@@ -301,8 +612,8 @@ function App() {
             />
           )}
         </section>
-      </div>
-      {/* 🟢 ย้ายมาไว้นอกสุดด้านล่างของระบบ */}
+      </main>
+
       <footer
         className="system-copyright"
         style={{

@@ -1,0 +1,174 @@
+@font-face {
+  font-family: "TH Sarabun New";
+  src: url("../assets/fonts/THSarabunNew.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+/* ยังไม่มีไฟล์ THSarabunNew Bold ในโปรเจกต์: ใช้ตัวที่ติดตั้งในเครื่องก่อน ถ้าไม่มีใช้ TH Sarabun PSK Bold ซึ่งรูปอักษรใกล้เคียงกัน */
+@font-face {
+  font-family: "TH Sarabun New";
+  src: local("TH Sarabun New Bold"), local("THSarabunNew-Bold"), url("../assets/fonts/THSarabun Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "TH Sarabun PSK";
+  src: url("../assets/fonts/THSarabun.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "TH Sarabun PSK";
+  src: url("../assets/fonts/THSarabun Bold.ttf") format("truetype");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "TH Sarabun PSK";
+  src: url("../assets/fonts/THSarabun Italic.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "TH Sarabun PSK";
+  src: url("../assets/fonts/THSarabun BoldItalic.ttf") format("truetype");
+  font-style: italic;
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root { --his-font: "TH Sarabun New", "TH Sarabun PSK", Tahoma, "Leelawadee UI", sans-serif; }
+.hospital-issue-report { min-width: 0; color: #1e293b; font-family: var(--his-font); }
+.his-screen-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.his-screen-heading h2 { margin: 0; font-size: 22px; }
+.his-screen-heading p, .his-screen-note { margin: 6px 0 0; color: #64748b; font-size: 16px; line-height: 1.45; }
+.his-filter-form { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; margin-top: 16px; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; }
+.his-filter-form label { display: grid; gap: 5px; min-width: 160px; color: #475569; font-size: 16px; }
+.his-filter-form .his-letter-reference { flex: 1; min-width: 220px; }
+.his-filter-form input:not([type="checkbox"]), .his-filter-form select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #1e293b; font: inherit; }
+.his-filter-form button { min-height: 38px; padding: 8px 13px; border: 1px solid #1d4ed8; border-radius: 7px; background: #1d4ed8; color: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.his-filter-form button:disabled { opacity: .55; cursor: not-allowed; }
+.his-filter-form .his-print-button { border-color: #475569; background: #fff; color: #334155; }
+.his-memo-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin: 12px 0 0; padding: 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc; min-width: 0; }
+.his-memo-form legend { padding: 0 6px; color: #334155; font-size: 16px; font-weight: 700; }
+.his-memo-form label { display: grid; gap: 5px; min-width: 0; color: #475569; font-size: 16px; }
+.his-memo-form .his-memo-form-wide { grid-column: 1 / -1; }
+.his-memo-form input { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #1e293b; font: inherit; }
+.his-memo-form input:disabled { background: #f1f5f9; cursor: not-allowed; }
+.his-state, .his-error { margin-top: 12px; padding: 14px; border-radius: 9px; background: #f8fafc; color: #475569; text-align: center; font-size: 16px; }
+.his-error { border: 1px solid #fecaca; background: #fef2f2; color: #b91c1c; }
+.his-warning { border: 1px solid #fcd34d; background: #fffbeb; color: #92400e; }
+
+/* App.css บังคับ `* { font-family: 'Kanit' !important }` — ยกเว้นเฉพาะตัวเอกสาร (ฟอร์มด้านบนยังใช้ Kanit ตามระบบ) */
+.his-document, .his-document *,
+#his-print-root, #his-print-root * { font-family: var(--his-font) !important; }
+
+#his-print-root { display: none; }
+.his-document {
+  display: flex; flex-direction: column; align-items: center; gap: 24px; width: 100%; min-width: 0;
+  margin-top: 24px; padding: 28px; overflow: auto; box-sizing: border-box; background: #e5e7eb;
+  color: #000; font-family: var(--his-font); font-size: 16pt; line-height: 1.25;
+}
+.his-cover-page, .his-annex-page { display: block; flex: 0 0 auto; box-sizing: border-box; margin: 0 auto; background: #fff; color: #000; box-shadow: 0 3px 16px rgba(15, 23, 42, .18); }
+.his-cover-page { page: hisCover; width: 210mm; min-height: 297mm; padding: 15mm 20mm 20mm 30mm; }
+.his-annex-page { page: hisAnnex; width: 297mm; max-width: none; min-height: 210mm; padding: 15mm 20mm 15mm 30mm; }
+
+/* บันทึกข้อความ ตามระเบียบสำนักนายกรัฐมนตรีว่าด้วยงานสารบรรณ */
+.his-memo-header { display: grid; grid-template-columns: 1fr auto 1fr; align-items: end; min-height: 15mm; margin: 0 0 2mm; }
+.his-garuda { grid-column: 1; justify-self: start; display: block; width: auto; height: 15mm; max-width: none; }
+.his-memo-header h1 { grid-column: 2; margin: 0; font-size: 29pt; font-weight: 700; line-height: 1; text-align: center; white-space: nowrap; }
+.his-memo-fields { display: grid; gap: 0; margin: 0 0 2mm; }
+.his-memo-row { display: flex; gap: 4mm; }
+.his-memo-half { flex: 1 1 0; min-width: 0; }
+.his-memo-field { display: flex; align-items: baseline; gap: 2mm; min-width: 0; line-height: 1.25; }
+.his-memo-label { flex: 0 0 auto; font-size: 20pt; font-weight: 700; white-space: nowrap; }
+.his-memo-value { flex: 1 1 auto; min-width: 0; padding: 0 1mm; font-size: 16pt; font-weight: 400; overflow-wrap: anywhere; }
+.his-memo-dotted { border-bottom: .3mm dotted #000; }
+.his-memo-recipient { margin-top: 2mm; }
+.his-memo-paragraph { margin: 2mm 0; font-size: 16pt; line-height: 1.25; text-indent: 25mm; }
+.his-memo-closing { margin-top: 3mm; }
+.his-matrix-section { width: 100%; margin: 1mm 0 2mm; break-inside: avoid; page-break-inside: avoid; }
+.his-matrix-section h3 { margin: 1mm 0; font-size: 16pt; font-weight: 700; line-height: 1.1; }
+.his-document table { width: 100%; max-width: none; margin: 0; border-collapse: collapse; table-layout: fixed; font-size: 16pt; }
+.his-document th, .his-document td { padding: .7mm 1mm; border: .25mm solid #000; color: #000; vertical-align: middle; text-align: left; font-size: 16pt; font-weight: 400; overflow-wrap: normal; word-break: normal; }
+.his-document th { text-align: center; font-weight: 700; }
+.his-summary-product-column { width: 40%; }
+.his-document .his-center { text-align: center; }
+.his-total-row td, .his-group-total-row td { font-weight: 700; }
+.his-grand-total { margin-top: 2mm; padding: 1.5mm 3mm; border: .35mm solid #000; text-align: center; font-size: 18pt; font-weight: 700; }
+.his-notes { margin-top: 2mm; font-size: 14pt; line-height: 1.12; }
+.his-notes h2 { margin: 0; font-size: 14pt; font-weight: 700; }
+.his-notes ol { margin: 0; padding-left: 7mm; }
+.his-notes li { padding-left: 1mm; }
+.his-signature-block { display: flex; justify-content: space-between; gap: 8mm; margin: 8mm 0 0; font-size: 16pt; line-height: 1.3; break-inside: avoid; page-break-inside: avoid; }
+.his-signature-box { display: grid; gap: 1mm; width: 48%; min-width: 0; text-align: center; }
+.his-signature-line { display: flex; align-items: baseline; gap: 2mm; }
+.his-signature-line i { flex: 1; min-width: 20mm; height: 6mm; border-bottom: .25mm dotted #000; }
+.his-signature-name, .his-signature-position { overflow-wrap: anywhere; }
+.his-print-meta { display: flex; justify-content: flex-end; gap: 10mm; margin-top: 3mm; padding: 0; border: 0; text-align: right; font-size: 16pt; font-weight: 400; }
+.his-annex-title { margin: 0 0 3mm; text-align: center; font-size: 18pt; font-weight: 700; }
+.his-annex-group { width: 100%; max-width: none; margin: 0 0 5mm; }
+.his-annex-group h2 { margin: 2mm 0 1mm; font-size: 16pt; font-weight: 700; break-after: avoid-page; page-break-after: avoid; }
+.his-detail-table { width: 100%; max-width: none; margin: 0; table-layout: fixed; border-collapse: collapse; font-size: 14pt; }
+.his-detail-table th, .his-detail-table td { padding: .7mm .8mm; font-size: 14pt; line-height: 1.15; }
+.his-detail-table th { text-align: center; font-weight: 700; }
+.his-detail-table td { text-align: center; }
+.his-detail-table td:nth-child(3), .his-detail-table td:nth-child(4) { text-align: left; }
+.his-col-number { width: 5%; }
+.his-col-request { width: 9%; }
+.his-col-bag { width: 14%; }
+.his-col-product { width: 17%; }
+.his-col-type { width: 8%; }
+.his-col-expiry { width: 10%; }
+.his-col-shipping { width: 17%; }
+.his-col-received { width: 20%; }
+.his-identification-row td { padding: 0 0 1mm; border: 0; text-align: left; font-size: 16pt; font-weight: 400; }
+.his-group-total-row td { text-align: right; }
+
+@media (max-width: 760px) {
+  .his-filter-form { align-items: stretch; flex-direction: column; }
+  .his-filter-form label, .his-filter-form .his-letter-reference { width: 100%; }
+  .his-filter-form button { width: 100%; }
+  .his-document { align-items: flex-start; padding: 16px; }
+}
+
+@media print {
+  @page hisCover { size: A4 portrait; margin: 15mm 20mm 20mm 30mm; }
+  @page hisAnnex { size: A4 landscape; margin: 15mm 20mm 15mm 30mm; }
+  html, body { width: auto !important; height: auto !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #fff !important; }
+  body.his-print-mode > *:not(#his-print-root) { display: none !important; }
+  /* App.css ซ่อน `body * { visibility: hidden }` ไว้สำหรับ #printable-refill-doc */
+  body.his-print-mode #his-print-root,
+  body.his-print-mode #his-print-root * { visibility: visible !important; }
+  /* App.css บังคับ `th, td { padding: 6px 8px; font-size: 12pt; border: 1px }` ด้วย !important — คืนค่าตามแบบรายงาน */
+  body.his-print-mode #his-print-root .his-document th,
+  body.his-print-mode #his-print-root .his-document td { padding: .7mm 1mm !important; border: .25mm solid #000 !important; font-size: 16pt !important; }
+  body.his-print-mode #his-print-root .his-detail-table th,
+  body.his-print-mode #his-print-root .his-detail-table td { padding: .7mm .8mm !important; font-size: 14pt !important; }
+  body.his-print-mode #his-print-root .his-detail-table .his-identification-row td { padding: 0 0 1mm !important; border: 0 !important; font-size: 16pt !important; }
+  body.his-print-mode > #his-print-root { display: block !important; width: 100% !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #fff !important; }
+  #his-print-root .his-document { display: block !important; width: 100% !important; max-width: none !important; min-width: 0 !important; margin: 0 !important; padding: 0 !important; overflow: visible !important; background: #fff !important; color: #000 !important; box-shadow: none !important; font-family: var(--his-font) !important; font-size: 16pt !important; line-height: 1.2; }
+  #his-print-root .his-document,
+  #his-print-root .his-document * { color: #000 !important; box-shadow: none !important; text-shadow: none !important; }
+  #his-print-root .his-cover-page { page: hisCover; display: block; width: auto; max-width: none; min-height: 0; margin: 0; padding: 0; background: #fff !important; break-after: auto; }
+  #his-print-root .his-annex-page { page: hisAnnex; display: block; width: auto; max-width: none; min-width: 0; min-height: 0; margin: 0; padding: 0; background: #fff !important; break-before: page; page-break-before: always; }
+  #his-print-root .his-document table { display: table; width: 100% !important; max-width: none !important; margin: 0; table-layout: fixed; border-collapse: collapse; font-family: var(--his-font) !important; }
+  #his-print-root .his-memo-header h1 { font-size: 29pt !important; }
+  #his-print-root .his-memo-label { font-size: 20pt !important; }
+  #his-print-root .his-memo-value, #his-print-root .his-memo-paragraph, #his-print-root .his-signature-block { font-size: 16pt !important; }
+  #his-print-root .his-garuda { height: 15mm !important; }
+  #his-print-root .his-document th, #his-print-root .his-document td { border-color: #000 !important; }
+  #his-print-root .his-detail-table { font-size: 14pt !important; }
+  #his-print-root .his-detail-table th, #his-print-root .his-detail-table td { padding: .7mm .8mm !important; font-size: 14pt !important; line-height: 1.15; }
+  #his-print-root .his-identification-row td { border: 0 !important; font-size: 16pt !important; }
+  #his-print-root .his-document thead { display: table-header-group; }
+  #his-print-root .his-document tr { break-inside: avoid; page-break-inside: avoid; }
+  #his-print-root .his-annex-group h2 { break-after: avoid-page; page-break-after: avoid; }
+  #his-print-root .his-notes { font-size: 14pt !important; }
+  #his-print-root .his-print-meta { justify-content: flex-end; margin-top: 3mm; font-size: 16pt !important; }
+}

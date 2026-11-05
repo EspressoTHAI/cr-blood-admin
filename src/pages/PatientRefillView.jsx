@@ -1,5 +1,7 @@
+import { apiFetch } from "../api/apiClient";
 import React, { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
+import Icon from "../components/Icon";
 
 function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   // 'inbox' | 'outbox' | 'create'
@@ -60,7 +62,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
   // โหลดรายการ Inbox (สำหรับ รพ.ปลายทาง/ทั่วไป)
   const loadInboxData = () => {
-    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/inbox/${myHospitalId}`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/inbox/${myHospitalId}`)
       .then((res) => {
         if (!res.ok) throw new Error("ดึงข้อมูลไม่สำเร็จ");
         return res.json();
@@ -74,7 +76,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
   // 🎯 โหลดรายการ Outbox (ประวัติการส่งออกทั้งหมด สำหรับ HUB_ADMIN)
   const loadOutboxData = () => {
-    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/outbox/${myHospitalId}`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/outbox/${myHospitalId}`)
       .then((res) => {
         if (!res.ok) throw new Error("ดึงข้อมูล Outbox ไม่สำเร็จ");
         return res.json();
@@ -87,7 +89,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
   // 🎯 โหลด Badges สรุปสถิติ HUB
   const loadHubSummary = () => {
-    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/hub-summary`)
+    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/hub-summary`)
       .then((res) => res.json())
       .then((data) => {
         setHubSummary({
@@ -160,7 +162,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       return;
     }
 
-    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/create`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
@@ -207,7 +209,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       return;
     }
 
-    fetch(
+    apiFetch(
       `${apiBaseUrl}/api/BloodBank/patient-refill/dispense/${selectedItemForDispense.id}`,
       {
         method: "POST",
@@ -242,7 +244,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   const handleSaveTransfuse = () => {
     if (!selectedItemForTransfuse) return;
 
-    fetch(
+    apiFetch(
       `${apiBaseUrl}/api/BloodBank/patient-refill/transfuse/${selectedItemForTransfuse.id}`,
       {
         method: "POST",
@@ -267,7 +269,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   };
 
   const handleAcknowledge = (id) => {
-    fetch(`${apiBaseUrl}/api/BloodBank/patient-refill/acknowledge/${id}`, {
+    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/acknowledge/${id}`, {
       method: "POST",
     })
       .then((res) => res.json())
@@ -360,7 +362,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               color: "#d97706",
             }}
           >
-            ⏳ รอรับทราบ
+            <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รอรับทราบ
           </span>
         );
       case "Acknowledged":
@@ -375,7 +377,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               color: "#0369a1",
             }}
           >
-            📩 รับทราบแล้ว
+            <Icon name="inbox" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รับทราบแล้ว
           </span>
         );
       case "Dispensed":
@@ -390,7 +392,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               color: "#1e40af",
             }}
           >
-            🚚 จ่ายเลือดแล้ว
+            <Icon name="deliveryTruck" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> จ่ายเลือดแล้ว
           </span>
         );
       case "Transfused":
@@ -405,7 +407,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               color: "#15803d",
             }}
           >
-            💉 ให้เลือดสำเร็จ
+            <Icon name="syringe" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> ให้เลือดสำเร็จ
           </span>
         );
       default:
@@ -414,7 +416,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   };
 
   return (
-    <div className="tab-core" style={{ padding: "20px" }}>
+    <div className="tab-core patient-refill-responsive" style={{ padding: "20px" }}>
       {/* CSS สำหรับการพิมพ์ A4 แนวนอน + บังคับใช้ฟอนต์ราชการ */}
       <style>
         {`
@@ -488,7 +490,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               gap: "12px",
             }}
           >
-            <span style={{ fontSize: "28px" }}>🟡</span>
+            <Icon name="warning" size={28} />
             <div>
               <div
                 style={{
@@ -516,7 +518,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               gap: "12px",
             }}
           >
-            <span style={{ fontSize: "28px" }}>⏰</span>
+            <Icon name="alarmClock" size={28} />
             <div>
               <div
                 style={{
@@ -544,7 +546,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               gap: "12px",
             }}
           >
-            <span style={{ fontSize: "28px" }}>💉</span>
+            <Icon name="syringe" size={28} />
             <div>
               <div
                 style={{
@@ -586,7 +588,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             position: "relative",
           }}
         >
-          📥 รายการส่งต่อเติมเลือด (Inbox)
+          <><Icon name="inbox" size={16} style={{ verticalAlign: "middle", marginRight: "6px" }} />รายการส่งต่อเติมเลือด (Inbox)</>
           {unreadCount > 0 && (
             <span
               style={{
@@ -620,7 +622,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               cursor: "pointer",
             }}
           >
-            📤 ประวัติการส่งผู้ป่วยเติมเลือด (Outbox)
+            <><Icon name="outbox" size={16} style={{ verticalAlign: "middle", marginRight: "6px" }} />ประวัติการส่งผู้ป่วยเติมเลือด (Outbox)</>
           </button>
         )}
 
@@ -638,7 +640,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               cursor: "pointer",
             }}
           >
-            ➕ สร้างรายการส่งผู้ป่วยเติมเลือด
+            <><Icon name="plus" size={16} style={{ verticalAlign: "middle", marginRight: "6px" }} />สร้างรายการส่งผู้ป่วยเติมเลือด</>
           </button>
         )}
       </div>
@@ -678,7 +680,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   color: "#334155",
                 }}
               >
-                🔍 ตัวกรองประวัติการส่งออก:
+                <><Icon name="search" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />ตัวกรองประวัติการส่งออก:</>
               </span>
 
               {/* Filter วันที่ */}
@@ -745,7 +747,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                     cursor: "pointer",
                   }}
                 >
-                  🔄 ล้างการกรอง
+                  <><Icon name="refresh" size={14} style={{ verticalAlign: "middle", marginRight: "5px" }} />ล้างการกรอง</>
                 </button>
               )}
             </div>
@@ -765,7 +767,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             }}
           >
             <h3 style={{ margin: 0, color: "#1e293b" }}>
-              📤 รายการส่งผู้ป่วยเติมเลือดที่ รพ.เชียงรายฯ ส่งออกแล้ว
+              <><Icon name="outbox" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />รายการส่งผู้ป่วยเติมเลือดที่ รพ.เชียงรายฯ ส่งออกแล้ว</>
             </h3>
             <div style={{ display: "flex", gap: "10px" }}>
               <button
@@ -780,7 +782,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   cursor: "pointer",
                 }}
               >
-                📊 Export Excel ({selectedIdsForExport.length})
+                <><Icon name="chart" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />Export Excel ({selectedIdsForExport.length})</>
               </button>
               <button
                 onClick={handlePrintForm}
@@ -794,12 +796,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   cursor: "pointer",
                 }}
               >
-                🖨️ พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})
+                <><Icon name="print" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})</>
               </button>
             </div>
           </div>
 
-          <table className="modern-white-table" style={{ width: "100%" }}>
+          <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th style={{ padding: "10px" }}>เลือก</th>
@@ -888,7 +890,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                             cursor: "pointer",
                           }}
                         >
-                          📍 Tracking
+                          <><Icon name="location" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />Tracking</>
                         </button>
                         {item.status !== "Dispensed" &&
                         item.status !== "Transfused" ? (
@@ -913,7 +915,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                               cursor: "pointer",
                             }}
                           >
-                            🩸 บันทึกจ่ายเลือด
+                            <><Icon name="bloodDrop" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />บันทึกจ่ายเลือด</>
                           </button>
                         ) : (
                           renderStatusBadge(item.status)
@@ -924,7 +926,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 ))
               )}
             </tbody>
-          </table>
+          </table></div>
         </div>
       )}
 
@@ -962,7 +964,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   color: "#334155",
                 }}
               >
-                🔍 กรองตามวันที่นัดมาเติม:
+                <><Icon name="search" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />กรองตามวันที่นัดมาเติม:</>
               </span>
               <input
                 type="date"
@@ -1003,7 +1005,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                     cursor: "pointer",
                   }}
                 >
-                  🔄 ล้างการกรอง
+                  <><Icon name="refresh" size={14} style={{ verticalAlign: "middle", marginRight: "5px" }} />ล้างการกรอง</>
                 </button>
               )}
             </div>
@@ -1023,7 +1025,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             }}
           >
             <h3 style={{ margin: 0, color: "#1e293b" }}>
-              📋 รายชื่อผู้ป่วยนัดเติมเลือด ณ โรงพยาบาลเครือข่าย
+              <><Icon name="clipboard" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />รายชื่อผู้ป่วยนัดเติมเลือด ณ โรงพยาบาลเครือข่าย</>
             </h3>
             <div style={{ display: "flex", gap: "10px" }}>
               <button
@@ -1038,7 +1040,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   cursor: "pointer",
                 }}
               >
-                📊 Export Excel ({selectedIdsForExport.length})
+                <><Icon name="chart" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />Export Excel ({selectedIdsForExport.length})</>
               </button>
               <button
                 onClick={handlePrintForm}
@@ -1052,12 +1054,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   cursor: "pointer",
                 }}
               >
-                🖨️ พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})
+                <><Icon name="print" size={15} style={{ verticalAlign: "middle", marginRight: "5px" }} />พิมพ์ใบนำส่ง พขร. ({selectedIdsForExport.length})</>
               </button>
             </div>
           </div>
 
-          <table className="modern-white-table" style={{ width: "100%" }}>
+          <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th style={{ padding: "10px" }}>เลือก</th>
@@ -1132,7 +1134,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                             cursor: "pointer",
                           }}
                         >
-                          📍 Tracking
+                          <><Icon name="location" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />Tracking</>
                         </button>
 
                         {item.status === "Pending" && (
@@ -1149,7 +1151,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                               cursor: "pointer",
                             }}
                           >
-                            ⏳ รอรับทราบ (กดเพื่อรับทราบ)
+                            <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รอรับทราบ (กดเพื่อรับทราบ)
                           </button>
                         )}
 
@@ -1174,7 +1176,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                               cursor: "pointer",
                             }}
                           >
-                            💉 ให้เลือดผู้ป่วย
+                            <><Icon name="syringe" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />ให้เลือดผู้ป่วย</>
                           </button>
                         )}
 
@@ -1187,7 +1189,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 ))
               )}
             </tbody>
-          </table>
+          </table></div>
         </div>
       )}
 
@@ -1206,7 +1208,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
           }}
         >
           <h3 style={{ marginTop: 0, color: "#1e293b", marginBottom: "15px" }}>
-            📝 กรอกข้อมูลส่งตัวผู้ป่วยกลับไปเติมเลือด
+            <><Icon name="note" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />กรอกข้อมูลส่งตัวผู้ป่วยกลับไปเติมเลือด</>
           </h3>
 
           <div
@@ -1388,18 +1390,20 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
           </div>
 
           <div
+            className="patient-refill-date-grid"
             style={{
               display: "grid",
-              gridTemplateColumns: "1fr 1fr 1fr",
+              gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
               gap: "15px",
               marginBottom: "20px",
             }}
           >
-            <div>
+            <div className="patient-refill-date-field">
               <label style={{ fontSize: "12px", fontWeight: "bold" }}>
                 วันที่นัดมาเติม*:
               </label>
               <input
+                className="patient-refill-date-input"
                 type="date"
                 required
                 value={formData.appointmentDate}
@@ -1415,11 +1419,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 }}
               />
             </div>
-            <div>
+            <div className="patient-refill-date-field">
               <label style={{ fontSize: "12px", fontWeight: "bold" }}>
                 เริ่มรับเลือดได้ตั้งแต่*:
               </label>
               <input
+                className="patient-refill-date-input"
                 type="date"
                 required
                 value={formData.pickupStartDate}
@@ -1435,11 +1440,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 }}
               />
             </div>
-            <div>
+            <div className="patient-refill-date-field">
               <label style={{ fontSize: "12px", fontWeight: "bold" }}>
                 วันที่สุดท้ายที่รับได้*:
               </label>
               <input
+                className="patient-refill-date-input"
                 type="date"
                 required
                 value={formData.pickupEndDate}
@@ -1471,7 +1477,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               cursor: "pointer",
             }}
           >
-            🚀 บันทึกและส่งข้อมูลเข้า Inbox โรงพยาบาลปลายทาง
+            <><Icon name="rocket" size={16} style={{ verticalAlign: "middle", marginRight: "6px" }} />บันทึกและส่งข้อมูลเข้า Inbox โรงพยาบาลปลายทาง</>
           </button>
         </form>
       )}
@@ -1501,7 +1507,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             }}
           >
             <h3 style={{ marginTop: 0, color: "#1e293b" }}>
-              📍 สถานะการติดตามการส่งตัวเติมเลือด
+              <><Icon name="location" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />สถานะการติดตามการส่งตัวเติมเลือด</>
             </h3>
             <p style={{ fontSize: "13px", color: "#64748b" }}>
               ผู้ป่วย: <strong>{trackingItem.patientName}</strong> (
@@ -1517,7 +1523,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             >
               <div style={{ marginBottom: "15px" }}>
                 <div style={{ fontWeight: "bold", color: "#1e293b" }}>
-                  1. 📝 สร้างรายการส่งตัว
+                  <><span>1. </span><Icon name="note" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />สร้างรายการส่งตัว</>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   โดย: {trackingItem.createdBy} (
@@ -1532,7 +1538,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 }}
               >
                 <div style={{ fontWeight: "bold", color: "#1e293b" }}>
-                  2. 📩 รพ.ปลายทาง รับทราบเคสแล้ว
+                  <><span>2. </span><Icon name="inbox" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />รพ.ปลายทาง รับทราบเคสแล้ว</>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   สถานะ:{" "}
@@ -1549,7 +1555,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 }}
               >
                 <div style={{ fontWeight: "bold", color: "#1e293b" }}>
-                  3. 🚚 HUB จ่ายเลือดส่งมอบ พขร.
+                  <><span>3. </span><Icon name="deliveryTruck" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />HUB จ่ายเลือดส่งมอบ พขร.</>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   เลขถุง: {trackingItem.bagNumbers || "-"} | วันที่จ่าย:{" "}
@@ -1559,7 +1565,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
               <div style={{ opacity: trackingItem.transfusedDate ? 1 : 0.4 }}>
                 <div style={{ fontWeight: "bold", color: "#1e293b" }}>
-                  4. 💉 รพ.ปลายทาง บันทึกให้เลือดผู้ป่วย
+                  <><span>4. </span><Icon name="syringe" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />รพ.ปลายทาง บันทึกให้เลือดผู้ป่วย</>
                 </div>
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   วันที่ให้เลือด: {trackingItem.transfusedDate || "-"}
@@ -1610,7 +1616,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             }}
           >
             <h3 style={{ marginTop: 0, color: "#1e293b" }}>
-              🩸 บันทึกการจ่ายเลือด
+              <><Icon name="bloodDrop" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />บันทึกการจ่ายเลือด</>
             </h3>
             <p style={{ fontSize: "13px", color: "#64748b" }}>
               ผู้ป่วย: <strong>{selectedItemForDispense.patientName}</strong> (
@@ -1729,7 +1735,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             }}
           >
             <h3 style={{ marginTop: 0, color: "#1e293b" }}>
-              💉 บันทึกการให้เลือดผู้ป่วย
+              <><Icon name="syringe" size={18} style={{ verticalAlign: "middle", marginRight: "6px" }} />บันทึกการให้เลือดผู้ป่วย</>
             </h3>
             <p style={{ fontSize: "13px", color: "#64748b" }}>
               ผู้ป่วย: <strong>{selectedItemForTransfuse.patientName}</strong>{" "}
@@ -1798,6 +1804,103 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       {/* ========================================================================= */}
       {/* 🖨️ TEMPLATE เอกสารใบนำส่ง พขร. (แสดงเฉพาะสั่งพิมพ์) */}
       {/* ========================================================================= */}
+      <style>{`
+        .patient-refill-responsive,
+        .patient-refill-responsive * { box-sizing: border-box; }
+        .patient-refill-responsive {
+          width: 100%;
+          min-width: 0;
+          max-width: 100%;
+          overflow-x: clip;
+        }
+        .patient-refill-responsive > div,
+        .patient-refill-responsive form { min-width: 0; max-width: 100%; }
+        .patient-refill-responsive .patient-refill-table-scroll {
+          display: block;
+          width: 100%;
+          max-width: 100%;
+          min-width: 0;
+          overflow-x: auto;
+          overflow-y: hidden;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior-x: contain;
+          scrollbar-width: thin;
+        }
+        .patient-refill-responsive .patient-refill-table-scroll table {
+          width: max-content !important;
+          min-width: 100%;
+          max-width: none;
+          table-layout: auto;
+        }
+        .patient-refill-responsive .patient-refill-table-scroll th,
+        .patient-refill-responsive .patient-refill-table-scroll td {
+          white-space: nowrap;
+        }
+        .patient-refill-responsive button,
+        .patient-refill-responsive input,
+        .patient-refill-responsive select,
+        .patient-refill-responsive textarea { max-width: 100%; }
+        .patient-refill-responsive button { overflow-wrap: anywhere; }
+        .patient-refill-responsive .patient-refill-date-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+          width: 100%;
+          min-width: 0;
+        }
+        .patient-refill-responsive .patient-refill-date-field { min-width: 0; }
+        .patient-refill-responsive .patient-refill-date-input {
+          display: block;
+          width: 100% !important;
+          min-width: 0 !important;
+          max-width: 100% !important;
+          box-sizing: border-box;
+        }
+        @media (max-width: 900px) {
+          .patient-refill-responsive { padding: 16px !important; }
+          .patient-refill-responsive .patient-refill-table-scroll table {
+            min-width: 900px;
+          }
+          .patient-refill-responsive .patient-refill-table-scroll th,
+          .patient-refill-responsive .patient-refill-table-scroll td {
+            white-space: nowrap !important;
+            overflow-wrap: normal;
+            word-break: normal;
+          }
+          .patient-refill-responsive h2,
+          .patient-refill-responsive h3 { overflow-wrap: anywhere; }
+        }
+        @media (max-width: 600px) {
+          .patient-refill-responsive { padding: 12px !important; }
+          .patient-refill-responsive .patient-refill-date-grid {
+            grid-template-columns: minmax(0, 1fr) !important;
+            gap: 12px !important;
+          }
+          .patient-refill-responsive .patient-refill-date-field label {
+            display: block;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+          }
+          .patient-refill-responsive .patient-refill-date-input {
+            width: 100% !important;
+            min-width: 0 !important;
+            padding: 10px 8px !important;
+          }
+          .patient-refill-responsive button { min-height: 40px; }
+          .patient-refill-responsive input,
+          .patient-refill-responsive select,
+          .patient-refill-responsive textarea { font-size: 16px !important; }
+          .patient-refill-responsive > div:not(#printable-refill-doc) { min-width: 0; }
+          .patient-refill-responsive .patient-refill-table-scroll th,
+          .patient-refill-responsive .patient-refill-table-scroll td {
+            padding: 7px 6px !important;
+            font-size: 11px !important;
+          }
+          .patient-refill-responsive [style*="justify-content: space-between"] {
+            flex-wrap: wrap; gap: 10px;
+          }
+          .patient-refill-responsive [style*="gap: 10px"] { flex-wrap: wrap; }
+        }
+      `}</style>
+
       <div id="printable-refill-doc" style={{ display: "none" }}>
         <div style={{ textAlign: "center", marginBottom: "20px" }}>
           <h2 style={{ margin: "0 0 5px 0" }}>

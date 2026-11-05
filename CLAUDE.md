@@ -1,0 +1,11 @@
+# กฎของโปรเจกต์ CRHRBU (ระบบใช้งานจริงบน production)
+- ห้ามแก้ endpoint เดิม, business logic, model, schema, migration หรือ SQL ที่เขียนข้อมูล (INSERT/UPDATE/DELETE/ALTER)
+- ห้ามแก้ BloodBankController.cs, Inventory.jsx, Dashboard.jsx, App.css
+- งานรายงานทำได้เฉพาะ: GET endpoint แบบ read-only ใน Controllers/ReportsController.cs และ component รายงานใน src/components กับเมนูใน src/pages/Reports.jsx
+- Query ต้องใช้ AsNoTracking, กรองวันที่ใน SQL, ห้าม query ในลูป, จำกัดรายละเอียด 2000 แถวและแจ้ง isTruncated
+- ผู้ใช้ที่ไม่ใช่ HUB_ADMIN เห็นเฉพาะโรงพยาบาลตัวเอง (claim hospital_id)
+- ไม่แสดงชื่อผู้ป่วย/HN/การวินิจฉัยในรายงาน
+- ทุกหน้ารายงานมีกล่อง "ข้อจำกัดของข้อมูล" และรองรับกรณีไม่มีข้อมูล
+- CSS ของรายงานต้อง scope ด้วย class ของรายงานเอง (App.css มี * { font-family: Kanit !important } และ @media print ที่ซ่อน body *)
+- เจอบั๊กในโค้ดเดิมให้รายงาน ห้ามแก้
+- เสนอแผนก่อนแก้ จบงานให้สรุปรายชื่อไฟล์ที่แก้ทั้งหมด

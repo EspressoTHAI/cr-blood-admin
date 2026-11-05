@@ -28,6 +28,7 @@ namespace CrBloodBank.Api.Data
         // Notification (Sprint 1 Add)
         // ============================
         public DbSet<Notification> Notifications { get; set; }
+        public DbSet<PushSubscriptionEntity> PushSubscriptions { get; set; }
 
         // ============================
         // Blood Inventory
@@ -63,6 +64,13 @@ namespace CrBloodBank.Api.Data
 
             modelBuilder.Entity<Notification>()
                 .ToTable("notifications");
+
+            modelBuilder.Entity<PushSubscriptionEntity>()
+                .ToTable("push_subscriptions");
+
+            modelBuilder.Entity<PushSubscriptionEntity>()
+                .HasIndex(x => new { x.UserId, x.Endpoint })
+                .IsUnique();
 
             // -----------------------------
             // Relationships
