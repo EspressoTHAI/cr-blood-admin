@@ -46,7 +46,7 @@ namespace CrBloodBank.Api.Services
                             foreach (var req in expiredRequests)
                             {
                                 req.Status = "Expired"; // ปรับเป็นสถานะหมดอายุ
-                                _logger.LogWarning($"⚠️ ใบคำขอ #{req.Id} (ผู้ป่วย: {req.PatientName}) เลยเวลารับโลหิต ระบบทำการคืนสต็อกเข้าคลังกลางเรียบร้อยแล้ว");
+                                _logger.LogWarning("⚠️ ใบคำขอ #{RequestId} เลยเวลารับโลหิต คืนถุงเข้าคลังแล้ว", req.Id);
 
                                 // ปลดล็อกถุงเลือดที่เคยผูกไว้ให้กลับเป็น 'Available'
                                 var boundUnits = await context.BloodUnits
