@@ -244,8 +244,6 @@ export default function ProvincialOverviewReport({
       "วันที่ยื่น": formatDate(request.createdAt, true),
       "โรงพยาบาล": request.hospitalName,
       "ประเภทคำขอ": request.requestType === "Patient" ? "ผู้ป่วย" : "สำรองคลัง",
-      // ชื่อผู้ป่วยถูก mask ที่ API แล้ว (ชื่อแรก + อักษรแรกของนามสกุล)
-      "ผู้ป่วย": request.patientName || "—",
       "ผลิตภัณฑ์": request.productCode || "—",
       "หมู่เลือด": request.bloodType || "—",
       "จำนวนที่ขอ": request.amount ?? 0,
@@ -548,9 +546,9 @@ export default function ProvincialOverviewReport({
 
               {activeTab === "requests" && (requests.length === 0 ? <EmptyState title="ไม่พบคำขอเลือดในช่วงวันที่เลือก" detail="ยอดคลังยังเป็น snapshot ปัจจุบัน ไม่ได้ถูกกรองด้วยช่วงวันนี้" /> : (
                 <div className="pov-table-wrap"><table className="pov-table">
-                  <thead><tr><th>วันที่ยื่น</th><th>โรงพยาบาล</th><th>ประเภท</th><th>ผู้ป่วย</th><th>ผลิตภัณฑ์</th><th>หมู่เลือด</th><th className="pov-number">ขอ</th><th className="pov-number">อนุมัติ</th><th className="pov-number">ค้างจ่าย</th><th>สถานะ</th></tr></thead>
+                  <thead><tr><th>วันที่ยื่น</th><th>โรงพยาบาล</th><th>ประเภท</th><th>ผลิตภัณฑ์</th><th>หมู่เลือด</th><th className="pov-number">ขอ</th><th className="pov-number">อนุมัติ</th><th className="pov-number">ค้างจ่าย</th><th>สถานะ</th></tr></thead>
                   <tbody>{requests.map((request) => <tr key={request.id}>
-                    <td>{formatDate(request.createdAt, true)}</td><td>{request.hospitalName || "—"}</td><td>{request.requestType === "Patient" ? "ผู้ป่วย" : request.requestType === "Stock" ? "สำรองคลัง" : request.requestType || "—"}</td><td>{request.patientName || "—"}</td><td>{request.productCode || "—"}</td><td>{request.bloodType || "—"}</td><td className="pov-number">{numberFmt(request.amount)}</td><td className="pov-number">{request.approvedQuantity == null ? "—" : numberFmt(request.approvedQuantity)}</td><td className="pov-number">{request.outstandingQuantity == null ? "—" : numberFmt(request.outstandingQuantity)}</td><td><StatusBadge status={request.status} /></td>
+                    <td>{formatDate(request.createdAt, true)}</td><td>{request.hospitalName || "—"}</td><td>{request.requestType === "Patient" ? "ผู้ป่วย" : request.requestType === "Stock" ? "สำรองคลัง" : request.requestType || "—"}</td><td>{request.productCode || "—"}</td><td>{request.bloodType || "—"}</td><td className="pov-number">{numberFmt(request.amount)}</td><td className="pov-number">{request.approvedQuantity == null ? "—" : numberFmt(request.approvedQuantity)}</td><td className="pov-number">{request.outstandingQuantity == null ? "—" : numberFmt(request.outstandingQuantity)}</td><td><StatusBadge status={request.status} /></td>
                   </tr>)}</tbody>
                 </table></div>
               ))}

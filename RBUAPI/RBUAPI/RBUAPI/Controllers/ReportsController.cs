@@ -97,8 +97,7 @@ namespace CrBloodBank.Api.Controllers
                     id = request.Id,
                     hospitalId = request.RequestingHospitalId,
                     requestType = request.RequestType,
-                    // ชื่อผู้ป่วยถูก mask ก่อนส่ง (ดู MaskPatientName); ไม่ดึงการวินิจฉัย
-                    patientName = request.PatientName,
+                    // ไม่ดึงชื่อผู้ป่วยและการวินิจฉัย (รายงานภาพรวมไม่แสดงข้อมูลผู้ป่วย)
                     bloodType = request.BloodType,
                     productCode = request.productCode,
                     amount = request.Amount,
@@ -212,8 +211,6 @@ namespace CrBloodBank.Api.Controllers
                 request.hospitalId,
                 hospitalName = hospitalNames.GetValueOrDefault(request.hospitalId, $"รพ. #{request.hospitalId}"),
                 request.requestType,
-                // ห้ามส่งชื่อเต็มไปที่เบราว์เซอร์: ชื่อแรก + อักษรแรกของนามสกุล
-                patientName = MaskPatientName(request.patientName),
                 request.bloodType,
                 request.productCode,
                 request.amount,
@@ -2081,34 +2078,6 @@ namespace CrBloodBank.Api.Controllers
 
         private const int RationalUseMinimumSample = 5;
         private const int CommunityDonorTarget = 2;
-
-        // คำนำหน้าที่อาจเขียนแยกจากชื่อด้วยช่องว่าง (จะรวมกับคำถัดไปเป็นชื่อแรก)
-        private static readonly HashSet<string> PatientNameTitles = new(StringComparer.OrdinalIgnoreCase)
-        {
-            "นาย", "นาง", "นางสาว", "น.ส.", "ด.ช.", "ด.ญ.", "เด็กชาย", "เด็กหญิง", "Mr.", "Mrs.", "Ms.", "Miss", "Mr", "Mrs", "Ms"
-        };
-
-        // Mask ชื่อผู้ป่วยก่อนส่งออกจาก API: ชื่อแรกเต็ม + อักษรแรกของนามสกุล + จุด เช่น "นายทดสอบ ใจดี" → "นายทดสอบ จ."
-        // - คำนำหน้าที่เขียนแยก ("นาย ทดสอบ ใจดี") รวมกับคำถัดไป → "นาย ทดสอบ จ."
-        // - นามสกุลขึ้นต้นด้วยสระหน้า (เ แ โ ใ ไ) ใช้พยัญชนะตัวแรก
-        // - มีคำเดียว แสดงคำนั้น; หลายคำใช้คำสุดท้ายเป็นนามสกุล; ว่าง/null → null
-        private static string? MaskPatientName(string? fullName)
-        {
-            if (string.IsNullOrWhiteSpace(fullName))
-                return null;
-
-            var parts = fullName.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-            var firstNameLength = parts.Length > 1 && PatientNameTitles.Contains(parts[0]) ? 2 : 1;
-            if (parts.Length <= firstNameLength)
-                return string.Join(" ", parts);
-
-            var firstName = string.Join(" ", parts.Take(firstNameLength));
-            var surname = parts[^1];
-            var initialIndex = 0;
-            while (initialIndex < surname.Length - 1 && "เแโใไ".Contains(surname[initialIndex]))
-                initialIndex++;
-            return $"{firstName} {surname[initialIndex]}.";
-        }
 
         // ตัวชี้วัดปี 2569 ระดับเครือข่าย: จำนวน รพ. ประเภท COMMUNITY และ NODE (ไม่รวม HUB) ที่มีญาติ "บริจาคแล้ว" อย่างน้อย 1 คน
         // cohort = คำขอ Patient ทุกสถานะ ตามวันที่สร้างคำขอ (นิยามเดียวกับ GetRelativeDonorReport) นับตาม รพ. ที่ส่งคำขอ
