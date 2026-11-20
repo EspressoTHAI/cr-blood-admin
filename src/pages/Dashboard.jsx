@@ -561,10 +561,8 @@ function Dashboard({
   setCurrentTab,
 }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [sortBy, setSortBy] = useState("urgency");
+  const [sortBy, setSortBy] = useState("newest-first");
   // เก็บเฉพาะคำขอที่เข้ามาหลังจาก Dashboard โหลดครั้งแรก เพื่อไม่ติดป้าย NEW ให้รายการเก่า
-  const initialRequestIdsRef = useRef(null);
-  const [newRequestIds, setNewRequestIds] = useState(() => new Set());
   const [isApproveModalOpen, setIsApproveModalOpen] = useState(false);
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [approveMode, setApproveMode] = useState("normal"); // normal | outstanding
@@ -708,33 +706,6 @@ function Dashboard({
       prevRequestCountRef.current = requests.length;
     }
   }, [requests, soundEnabled, user]);
-
-  // ตรวจจับคำขอที่เพิ่งปรากฏหลังจากโหลดข้อมูลครั้งแรก
-  useEffect(() => {
-    const currentIds = new Set(
-      (requests || []).map((r) => String(r.id ?? r.Id ?? "")).filter(Boolean),
-    );
-    if (initialRequestIdsRef.current === null) {
-      // รอจนโหลดรายการครั้งแรกที่มีข้อมูลจริง เพื่อไม่ติด NEW ให้ข้อมูลเก่าทั้งหมด
-      if (currentIds.size === 0) return;
-      initialRequestIdsRef.current = currentIds;
-      return;
-    }
-    const addedIds = [...currentIds].filter(
-      (id) => !initialRequestIdsRef.current.has(id),
-    );
-    if (addedIds.length) {
-      setNewRequestIds((prev) => {
-        const next = new Set(prev);
-        addedIds.forEach((id) => next.add(id));
-        return next;
-      });
-      initialRequestIdsRef.current = new Set([
-        ...initialRequestIdsRef.current,
-        ...currentIds,
-      ]);
-    }
-  }, [requests]);
 
   useEffect(() => {
     if (!apiBaseUrl || !uId) return;
@@ -1747,31 +1718,24 @@ th { background:#f3f4f6; }
       return (visibleHospitals || {})[hId] !== true;
     }) || [];
 
-  // ระบุคำขอใหม่จากเวลา CreatedAt เพื่อให้ทุกบัญชีเห็น NEW ตรงกัน
-  // และคงการตรวจจับคำขอที่เข้ามาระหว่างเปิด Dashboard ไว้ด้วย
+  // คำขอใหม่ = ยังไม่มีการกดรับทราบ (สถานะ submitted / pending) โดยไม่จำกัดเวลา
+  // ใช้สถานะจากฐานข้อมูล ทุกบัญชีจึงเห็น NEW ตรงกัน และ NEW หายเมื่อ HUB_ADMIN กดรับทราบ
   const isNewRequest = (request) => {
-    const requestId = String(request?.id ?? request?.Id ?? "");
     const status = String(
       request?.status ?? request?.Status ?? "",
     ).toLowerCase();
-    if (!["submitted", "pending", "acknowledged"].includes(status))
-      return false;
-    if (requestId && newRequestIds.has(requestId)) return true;
-
-    const createdAt =
-      request?.createdAt ??
-      request?.CreatedAt ??
-      request?.requestedAt ??
-      request?.RequestedAt ??
-      request?.requestDate ??
-      request?.RequestDate;
-    if (!createdAt) return false;
-    const createdTime = new Date(createdAt).getTime();
-    const ageMs = Date.now() - createdTime;
-    return (
-      Number.isFinite(createdTime) && ageMs >= 0 && ageMs <= 10 * 60 * 1000
-    );
+    return status === "submitted" || status === "pending";
   };
+
+  // สถานะที่แสดงในตารางคำขอด้านบน: คำขอใหม่ / รับทราบ / อนุมัติ / หมดอายุ
+  // สถานะอื่น (ขนส่ง ค้างจ่าย สำเร็จ ยกเลิก) แสดงในแท็บด้านล่างแทน
+  const TOP_REQUEST_TABLE_STATUSES = [
+    "submitted",
+    "pending",
+    "acknowledged",
+    "approved",
+    "expired",
+  ];
 
   const sortedPendingRequests = [...(requests || [])]
     .filter((r) => {
@@ -2246,12 +2210,13 @@ th { background:#f3f4f6; }
         }
       `}</style>
       <style>{`
+        /* คำขอใหม่ที่ยังไม่รับทราบ: กระพริบพื้นแถวสีแดงอ่อน + เส้นแดงด้านซ้าย จนกว่าจะกดรับทราบ */
         @keyframes crhrbuNewRequestPulse {
-          0%, 100% { box-shadow: inset 4px 0 0 #dc2626; }
-          50% { box-shadow: inset 4px 0 0 #fca5a5; }
+          0%, 100% { background-color: #fef2f2; box-shadow: inset 4px 0 0 #dc2626; }
+          50% { background-color: #fecaca; box-shadow: inset 4px 0 0 #fca5a5; }
         }
         .crhrbu-new-request-row { animation: crhrbuNewRequestPulse 1.8s ease-in-out infinite; }
-        @media (prefers-reduced-motion: reduce) { .crhrbu-new-request-row { animation: none; box-shadow: inset 4px 0 0 #dc2626; } }
+        @media (prefers-reduced-motion: reduce) { .crhrbu-new-request-row { animation: none; background-color: #fef2f2 !important; box-shadow: inset 4px 0 0 #dc2626; } }
 
         /* Responsive-only rules for the existing Dashboard layout and dialogs. */
         .tab-core { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
@@ -3870,9 +3835,6 @@ th { background:#f3f4f6; }
                   <option value="all">สถานะทั้งหมด</option>
                   <option value="pending">⏳ รอจ่าย</option>
                   <option value="approved">✅ อนุมัติแล้ว</option>
-                  <option value="shipping">🚚 กำลังขนส่ง</option>
-                  <option value="rejected">❌ ปฏิเสธ</option>
-                  <option value="outstanding">⚠️ ค้างจ่าย</option>
                   <option value="expired">⌛ หมดอายุ (Expired)</option>
                 </select>
               </div>
@@ -4144,6 +4106,8 @@ th { background:#f3f4f6; }
               ""
             ).toLowerCase();
             const reqStatus = (req.status || req.Status || "").toLowerCase();
+            // กรองเฉพาะตารางด้านบน (ห้ามกรองที่ sortedPendingRequests เพราะแท็บค้างจ่ายด้านล่างใช้ร่วมกัน)
+            if (!TOP_REQUEST_TABLE_STATUSES.includes(reqStatus)) return false;
             const rawRequestDate =
               req.requestDate ||
               req.RequestDate ||
