@@ -3079,9 +3079,58 @@ namespace CrBloodBank.Api.Controllers
         }
 
         [HttpGet("users")]
-        public async Task<ActionResult<IEnumerable<User>>> GetUsers()
+        public async Task<IActionResult> GetUsers()
         {
-            return await _context.Users.ToListAsync();
+            // ไม่ส่ง entity User ทั้งก้อน: ห้ามมี password_hash และข้อมูลยืนยันตัวตนจากผู้ให้บริการภายนอก
+            // - HUB_ADMIN: เห็นทุกบัญชี + nationId / oneplatformToken (ใช้ในฟอร์มแก้ไขบัญชีของหน้า UserManagement)
+            // - ผู้ใช้อื่น: เห็นเฉพาะบัญชีในโรงพยาบาลตัวเอง และไม่มีข้อมูลอ่อนไหว
+            // ชื่อ property คงรูปแบบ camelCase เดิมของ entity เพื่อให้หน้าบ้านทำงานเหมือนเดิม
+            var query = _context.Users.AsNoTracking();
+
+            if (IsHubAdmin)
+            {
+                var hubRows = await query
+                    .OrderBy(u => u.Id)
+                    .Select(u => new
+                    {
+                        id = u.Id,
+                        username = u.Username,
+                        firstName = u.FirstName,
+                        lastName = u.LastName,
+                        role = u.Role,
+                        hospitalId = u.HospitalId,
+                        isReceiveAlert = u.IsReceiveAlert,
+                        approvalStatus = u.ApprovalStatus,
+                        authProvider = u.AuthProvider,
+                        providerPosition = u.ProviderPosition,
+                        providerHcode = u.ProviderHcode,
+                        nationId = u.NationId,
+                        oneplatformToken = u.OneplatformToken
+                    })
+                    .ToListAsync();
+                return Ok(hubRows);
+            }
+
+            if (!CurrentHospitalId.HasValue)
+                return ForbiddenScope();
+
+            var hospitalId = CurrentHospitalId.Value;
+            var rows = await query
+                .Where(u => u.HospitalId == hospitalId)
+                .OrderBy(u => u.Id)
+                .Select(u => new
+                {
+                    id = u.Id,
+                    username = u.Username,
+                    firstName = u.FirstName,
+                    lastName = u.LastName,
+                    role = u.Role,
+                    hospitalId = u.HospitalId,
+                    isReceiveAlert = u.IsReceiveAlert,
+                    approvalStatus = u.ApprovalStatus
+                })
+                .ToListAsync();
+            return Ok(rows);
         }
 
         [HttpPost("users/register")]
