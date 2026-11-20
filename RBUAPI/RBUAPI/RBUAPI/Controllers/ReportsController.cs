@@ -2234,6 +2234,425 @@ namespace CrBloodBank.Api.Controllers
             return quantities;
         }
 
+        // ============================================================
+        // รายงานแหล่งที่มาของโลหิตระดับจังหวัด (read-only)
+        // - รับเข้ารายถุง: BloodUnitHistory "Receive" ที่มาจากการสแกนรับเข้าคลัง (ไม่รวมการรับถุงที่ HUB จ่ายผ่านใบเบิก)
+        // - รับเข้าแบบนับจำนวน: hospital_stock_movements (QUICK_ADD) + การปรับยอด (ADJUST) แยกแสดง
+        // - ยอดคงคลังปัจจุบัน: hospital_blood_stocks แยกตาม source
+        // ============================================================
+        private const string BagIntakeRemarkPrefix = "สแกนรับถุงโลหิตเข้าคลังเรียบร้อย";
+
+        private static readonly Dictionary<string, string> SourceTypeLabels = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["HUB"] = "โรงพยาบาลศูนย์ (Hub)",
+            ["RED_CROSS"] = "สภากาชาดไทย",
+            ["UNIVERSITY"] = "โรงพยาบาลมหาวิทยาลัย",
+            ["PRIVATE"] = "โรงพยาบาลเอกชน",
+            ["GOVERNMENT"] = "โรงพยาบาลรัฐอื่น",
+            ["OTHER_PROVINCE"] = "แหล่งต่างจังหวัด",
+            ["OTHER"] = "อื่นๆ"
+        };
+
+        private static bool IsMissingTableError(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+            {
+                if (e is MySqlConnector.MySqlException mysql &&
+                    mysql.ErrorCode == MySqlConnector.MySqlErrorCode.NoSuchTable)
+                    return true;
+            }
+            return false;
+        }
+
+        private static string NormalizeCode(string? value, string fallback = "ไม่ระบุ") =>
+            string.IsNullOrWhiteSpace(value) ? fallback : value.Trim().ToUpperInvariant();
+
+        [HttpGet("blood-sources")]
+        public async Task<IActionResult> GetBloodSourcesReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? productCode,
+            [FromQuery] string? bloodType,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var productFilter = string.IsNullOrWhiteSpace(productCode) ? null : productCode.Trim().ToUpperInvariant();
+            var bloodTypeFilter = string.IsNullOrWhiteSpace(bloodType) ? null : bloodType.Trim().ToUpperInvariant();
+            var safeLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var start = startDate?.Date;
+            var endExclusive = endDate?.Date.AddDays(1);
+
+            // ---------- 1) รับเข้ารายถุง (สแกนรับเข้าคลัง) ----------
+            var bagIntake =
+                from history in _context.BloodUnitHistories.AsNoTracking()
+                join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
+                where history.ActionType == "Receive"
+                      && history.Remarks != null
+                      && history.Remarks.StartsWith(BagIntakeRemarkPrefix)
+                select new
+                {
+                    history.Id,
+                    history.CreatedAt,
+                    HospitalId = history.LocationId,
+                    unit.Source,
+                    unit.ProductCode,
+                    unit.BloodType,
+                    unit.BagNumber
+                };
+            if (scopedHospitalId.HasValue)
+                bagIntake = bagIntake.Where(row => row.HospitalId == scopedHospitalId.Value);
+            if (start.HasValue)
+                bagIntake = bagIntake.Where(row => row.CreatedAt >= start.Value);
+            if (endExclusive.HasValue)
+                bagIntake = bagIntake.Where(row => row.CreatedAt < endExclusive.Value);
+            if (productFilter != null)
+                bagIntake = bagIntake.Where(row => row.ProductCode != null && row.ProductCode.Trim() == productFilter);
+            if (bloodTypeFilter != null)
+                bagIntake = bagIntake.Where(row => row.BloodType.Trim() == bloodTypeFilter);
+
+            var bagGroups = await bagIntake
+                .GroupBy(row => new { row.HospitalId, row.Source, row.ProductCode, row.BloodType })
+                .Select(group => new { group.Key.HospitalId, group.Key.Source, group.Key.ProductCode, group.Key.BloodType, Count = group.Count() })
+                .ToListAsync(cancellationToken);
+            var bagTotal = bagGroups.Sum(row => row.Count);
+            var bagDetails = await bagIntake
+                .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
+                .Take(safeLimit)
+                .ToListAsync(cancellationToken);
+
+            // ---------- 2) รับเข้า/ปรับยอดแบบนับจำนวน (ต้องติดตั้ง hospital_stock_movements) ----------
+            var movementsAvailable = true;
+            var movementGroups = new List<(int HospitalId, string Source, string ProductType, string BloodGroup, string Action, int Up, int Down)>();
+            var movementDetails = new List<HospitalStockMovement>();
+            var movementTotal = 0;
+            try
+            {
+                var movements = _context.HospitalStockMovements.AsNoTracking().AsQueryable();
+                if (scopedHospitalId.HasValue)
+                    movements = movements.Where(row => row.HospitalId == scopedHospitalId.Value);
+                if (start.HasValue)
+                    movements = movements.Where(row => row.CreatedAt >= start.Value);
+                if (endExclusive.HasValue)
+                    movements = movements.Where(row => row.CreatedAt < endExclusive.Value);
+                if (productFilter != null)
+                    movements = movements.Where(row => row.ProductType == productFilter);
+                if (bloodTypeFilter != null)
+                    movements = movements.Where(row => row.BloodGroup == bloodTypeFilter);
+
+                var grouped = await movements
+                    .GroupBy(row => new { row.HospitalId, row.Source, row.ProductType, row.BloodGroup, row.Action })
+                    .Select(group => new
+                    {
+                        group.Key.HospitalId,
+                        group.Key.Source,
+                        group.Key.ProductType,
+                        group.Key.BloodGroup,
+                        group.Key.Action,
+                        Up = group.Sum(row => row.Delta > 0 ? row.Delta : 0),
+                        Down = group.Sum(row => row.Delta < 0 ? -row.Delta : 0),
+                        Count = group.Count()
+                    })
+                    .ToListAsync(cancellationToken);
+                movementGroups = grouped
+                    .Select(row => (row.HospitalId, row.Source, row.ProductType, row.BloodGroup, row.Action, row.Up, row.Down))
+                    .ToList();
+                movementTotal = grouped.Sum(row => row.Count);
+                movementDetails = await movements
+                    .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
+                    .Take(safeLimit)
+                    .ToListAsync(cancellationToken);
+            }
+            catch (Exception ex) when (IsMissingTableError(ex))
+            {
+                movementsAvailable = false;
+            }
+
+            // ---------- 3) ยอดคงคลังปัจจุบันแยกตาม source ----------
+            var stockRows = new List<(int HospitalId, string Source, string ProductType, string BloodGroup, int Quantity)>();
+            var connection = _context.Database.GetDbConnection();
+            var wasClosed = connection.State == ConnectionState.Closed;
+            if (wasClosed)
+                await connection.OpenAsync(cancellationToken);
+            try
+            {
+                await using var command = connection.CreateCommand();
+                command.CommandText = @"
+                    SELECT hospital_id,
+                           UPPER(TRIM(COALESCE(source, 'CENTER'))),
+                           UPPER(TRIM(COALESCE(product_type, ''))),
+                           UPPER(TRIM(COALESCE(blood_group, ''))),
+                           SUM(GREATEST(COALESCE(quantity, 0), 0))
+                    FROM hospital_blood_stocks
+                    WHERE (@hospitalId IS NULL OR hospital_id = @hospitalId)
+                      AND (@productCode IS NULL OR product_type = @productCode)
+                      AND (@bloodType IS NULL OR blood_group = @bloodType)
+                    GROUP BY hospital_id, UPPER(TRIM(COALESCE(source, 'CENTER'))),
+                             UPPER(TRIM(COALESCE(product_type, ''))), UPPER(TRIM(COALESCE(blood_group, '')))";
+                void AddParameter(string name, DbType type, object? value)
+                {
+                    var parameter = command.CreateParameter();
+                    parameter.ParameterName = name;
+                    parameter.DbType = type;
+                    parameter.Value = value ?? DBNull.Value;
+                    command.Parameters.Add(parameter);
+                }
+                AddParameter("@hospitalId", DbType.Int32, scopedHospitalId);
+                AddParameter("@productCode", DbType.String, productFilter);
+                AddParameter("@bloodType", DbType.String, bloodTypeFilter);
+
+                await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+                while (await reader.ReadAsync(cancellationToken))
+                {
+                    stockRows.Add((
+                        reader.GetInt32(0),
+                        reader.IsDBNull(1) ? "CENTER" : reader.GetString(1),
+                        reader.IsDBNull(2) ? "" : reader.GetString(2),
+                        reader.IsDBNull(3) ? "" : reader.GetString(3),
+                        reader.IsDBNull(4) ? 0 : Convert.ToInt32(reader.GetValue(4))));
+                }
+            }
+            finally
+            {
+                if (wasClosed)
+                    await connection.CloseAsync();
+            }
+
+            // ---------- 4) ทะเบียนแหล่งที่มา (ถ้าติดตั้งแล้ว) + ชื่อโรงพยาบาล ----------
+            var catalogAvailable = true;
+            var catalog = new Dictionary<string, BloodSource>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var catalogRows = await _context.BloodSources.AsNoTracking().ToListAsync(cancellationToken);
+                foreach (var row in catalogRows)
+                    catalog[NormalizeCode(row.Code)] = row;
+            }
+            catch (Exception ex) when (IsMissingTableError(ex))
+            {
+                catalogAvailable = false;
+            }
+
+            var hospitals = await _context.Hospitals.AsNoTracking()
+                .Select(hospital => new { hospital.id, hospital.name, hospital.type })
+                .ToDictionaryAsync(hospital => hospital.id, cancellationToken);
+            string HospitalName(int id) => hospitals.TryGetValue(id, out var h) ? h.name : $"รพ. #{id}";
+            string HospitalType(int id) => hospitals.TryGetValue(id, out var h) ? h.type : "";
+
+            string SourceName(string code) =>
+                catalog.TryGetValue(code, out var s) && !string.IsNullOrWhiteSpace(s.NameTh) ? s.NameTh
+                : code == "CENTER" ? "โรงพยาบาลศูนย์"
+                : code == "RED_CROSS" ? "สภากาชาดไทย"
+                : code;
+            string SourceType(string code) =>
+                catalog.TryGetValue(code, out var s) && !string.IsNullOrWhiteSpace(s.SourceType) ? s.SourceType.ToUpperInvariant()
+                : code == "CENTER" ? "HUB"
+                : code == "RED_CROSS" ? "RED_CROSS"
+                : "OTHER";
+
+            // ---------- 5) รวมผลในหน่วยความจำ (ข้อมูลถูกกรองและ group ใน SQL แล้ว) ----------
+            var facts = new List<(int HospitalId, string Source, string Product, string BloodGroup, int Bag, int QuickAdd, int AdjustUp, int AdjustDown, int Stock)>();
+            facts.AddRange(bagGroups.Select(row => (row.HospitalId, NormalizeCode(row.Source, "CENTER"), NormalizeCode(row.ProductCode), NormalizeCode(row.BloodType), row.Count, 0, 0, 0, 0)));
+            facts.AddRange(movementGroups.Select(row =>
+            {
+                var isQuickAdd = string.Equals(row.Action, "QUICK_ADD", StringComparison.OrdinalIgnoreCase);
+                return (row.HospitalId, NormalizeCode(row.Source, "CENTER"), NormalizeCode(row.ProductType), NormalizeCode(row.BloodGroup),
+                    0, isQuickAdd ? row.Up : 0, isQuickAdd ? 0 : row.Up, row.Down, 0);
+            }));
+            facts.AddRange(stockRows.Select(row => (row.HospitalId, NormalizeCode(row.Source, "CENTER"), NormalizeCode(row.ProductType), NormalizeCode(row.BloodGroup), 0, 0, 0, 0, row.Quantity)));
+
+            var totalIntake = facts.Sum(f => f.Bag + f.QuickAdd);
+
+            object Measures(IEnumerable<(int HospitalId, string Source, string Product, string BloodGroup, int Bag, int QuickAdd, int AdjustUp, int AdjustDown, int Stock)> rows, int denominator)
+            {
+                var list = rows.ToList();
+                var intake = list.Sum(f => f.Bag + f.QuickAdd);
+                return new
+                {
+                    scannedBags = list.Sum(f => f.Bag),
+                    quickAddUnits = list.Sum(f => f.QuickAdd),
+                    adjustUp = list.Sum(f => f.AdjustUp),
+                    adjustDown = list.Sum(f => f.AdjustDown),
+                    totalIntake = intake,
+                    intakePercent = Percent(intake, denominator),
+                    currentStock = list.Sum(f => f.Stock)
+                };
+            }
+
+            var bySource = facts
+                .GroupBy(f => f.Source)
+                .Select(group => new
+                {
+                    code = group.Key,
+                    nameTh = SourceName(group.Key),
+                    sourceType = SourceType(group.Key),
+                    inCatalog = catalog.ContainsKey(group.Key),
+                    hospitalsWithIntake = group.Where(f => f.Bag + f.QuickAdd > 0).Select(f => f.HospitalId).Distinct().Count(),
+                    hospitalsWithStock = group.Where(f => f.Stock > 0).Select(f => f.HospitalId).Distinct().Count(),
+                    intake = group.Sum(f => f.Bag + f.QuickAdd),
+                    measures = Measures(group, totalIntake)
+                })
+                .OrderByDescending(row => row.intake).ThenBy(row => row.code)
+                .ToList();
+
+            var bySourceType = facts
+                .GroupBy(f => SourceType(f.Source))
+                .Select(group => new
+                {
+                    sourceType = group.Key,
+                    label = SourceTypeLabels.GetValueOrDefault(group.Key, group.Key),
+                    sourceCount = group.Select(f => f.Source).Distinct().Count(),
+                    sources = group.Select(f => f.Source).Distinct().OrderBy(code => code).ToList(),
+                    measures = Measures(group, totalIntake)
+                })
+                .OrderBy(row => row.sourceType == "HUB" ? 0 : row.sourceType == "RED_CROSS" ? 1 : 2).ThenBy(row => row.sourceType)
+                .ToList();
+
+            var byHospital = facts
+                .GroupBy(f => f.HospitalId)
+                .Select(group =>
+                {
+                    var hospitalIntake = group.Sum(f => f.Bag + f.QuickAdd);
+                    return new
+                    {
+                        hospitalId = group.Key,
+                        hospitalName = HospitalName(group.Key),
+                        hospitalType = HospitalType(group.Key),
+                        measures = Measures(group, totalIntake),
+                        sources = group.GroupBy(f => f.Source)
+                            .Select(sourceGroup => new
+                            {
+                                code = sourceGroup.Key,
+                                nameTh = SourceName(sourceGroup.Key),
+                                sourceType = SourceType(sourceGroup.Key),
+                                measures = Measures(sourceGroup, hospitalIntake)
+                            })
+                            .OrderBy(row => row.code)
+                            .ToList()
+                    };
+                })
+                .OrderBy(row => row.hospitalType == "HUB" ? 0 : row.hospitalType == "NODE" ? 1 : 2).ThenBy(row => row.hospitalName)
+                .ToList();
+
+            var byProductAndBloodType = facts
+                .GroupBy(f => new { f.Product, f.BloodGroup, f.Source })
+                .Select(group => new
+                {
+                    productCode = group.Key.Product,
+                    bloodType = group.Key.BloodGroup,
+                    source = group.Key.Source,
+                    sourceName = SourceName(group.Key.Source),
+                    measures = Measures(group, totalIntake)
+                })
+                .OrderBy(row => row.productCode).ThenBy(row => row.bloodType).ThenBy(row => row.source)
+                .ToList();
+
+            var items = bagDetails
+                .Select(row => new
+                {
+                    eventType = "BAG_SCAN",
+                    eventLabel = "สแกนรับเข้ารายถุง",
+                    occurredAt = row.CreatedAt,
+                    hospitalId = row.HospitalId,
+                    hospitalName = HospitalName(row.HospitalId),
+                    source = NormalizeCode(row.Source, "CENTER"),
+                    sourceName = SourceName(NormalizeCode(row.Source, "CENTER")),
+                    productCode = NormalizeCode(row.ProductCode),
+                    bloodType = NormalizeCode(row.BloodType),
+                    bagNumber = (string?)row.BagNumber,
+                    quantity = 1,
+                    qtyBefore = (int?)null,
+                    qtyAfter = (int?)null
+                })
+                .Concat(movementDetails.Select(row => new
+                {
+                    eventType = NormalizeCode(row.Action),
+                    eventLabel = string.Equals(row.Action, "QUICK_ADD", StringComparison.OrdinalIgnoreCase)
+                        ? "เพิ่มยอดด่วน (ไม่มีเลขถุง)"
+                        : row.Delta >= 0 ? "ปรับยอดเพิ่ม" : "ปรับยอดลด",
+                    occurredAt = row.CreatedAt,
+                    hospitalId = row.HospitalId,
+                    hospitalName = HospitalName(row.HospitalId),
+                    source = NormalizeCode(row.Source, "CENTER"),
+                    sourceName = SourceName(NormalizeCode(row.Source, "CENTER")),
+                    productCode = NormalizeCode(row.ProductType),
+                    bloodType = NormalizeCode(row.BloodGroup),
+                    bagNumber = (string?)null,
+                    quantity = row.Delta,
+                    qtyBefore = (int?)row.QtyBefore,
+                    qtyAfter = (int?)row.QtyAfter
+                }))
+                .OrderByDescending(row => row.occurredAt)
+                .Take(safeLimit)
+                .ToList();
+            var totalMatched = bagTotal + movementTotal;
+
+            var limitations = new List<string>
+            {
+                "\"รับเข้ารายถุง\" นับจากประวัติการสแกนรับถุงเข้าคลัง (Receive ที่บันทึกว่า \"สแกนรับถุงโลหิตเข้าคลังเรียบร้อย\") ไม่รวมการรับถุงที่ รพ.ศูนย์ จ่ายผ่านใบเบิก เพื่อไม่ให้นับการกระจายภายในเครือข่ายซ้ำ",
+                "แหล่งที่มาของถุงใช้ค่า source ปัจจุบันของถุง ถ้าถุงเดียวกันถูกสแกนรับเข้าซ้ำ ระบบเดิมจะเขียนทับ source ด้วยค่าล่าสุด",
+                "\"เพิ่มยอดด่วน\" และ \"ปรับยอด\" มีประวัติเฉพาะตั้งแต่ติดตั้งตาราง hospital_stock_movements เป็นต้นไป ข้อมูลก่อนหน้านั้นไม่มีประวัติ",
+                "\"ปรับยอดเพิ่ม/ลด\" จากหน้า Dashboard อาจเป็นการแก้ตัวเลขให้ตรงคลังจริง ไม่ใช่การรับเข้าเสมอ จึงแยกแสดงและไม่รวมใน \"รับเข้ารวม\"",
+                "ยอดคงคลังปัจจุบันเป็นข้อมูล ณ เวลาที่เปิดรายงาน ไม่ขึ้นกับช่วงวันที่ที่เลือก",
+                "การตัดจ่ายและการจ่ายผ่านใบเบิกไม่ได้แสดงในรายงานนี้ ให้ดูรายงานการขอเลือดและรายงานการเคลื่อนไหวเลือดประกอบ"
+            };
+            if (!movementsAvailable)
+                limitations.Insert(0, "ยังไม่ได้ติดตั้งตาราง hospital_stock_movements รายงานนี้จึงยังไม่มีข้อมูลการรับเข้าแบบนับจำนวน (ไม่มีเลขถุง)");
+            if (!catalogAvailable)
+                limitations.Insert(0, "ยังไม่ได้ติดตั้งทะเบียนแหล่งที่มา (blood_sources) ชื่อแหล่งจะแสดงเป็นรหัส และจัดประเภทได้เฉพาะ CENTER / RED_CROSS");
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate = start, endDate = endDate?.Date, hospitalId = scopedHospitalId, productCode = productFilter, bloodType = bloodTypeFilter, endDateInclusive = true },
+                evaluatedAt = DateTime.Now,
+                movementsAvailable,
+                catalogAvailable,
+                totals = new
+                {
+                    totalIntake,
+                    scannedBags = facts.Sum(f => f.Bag),
+                    quickAddUnits = facts.Sum(f => f.QuickAdd),
+                    adjustUp = facts.Sum(f => f.AdjustUp),
+                    adjustDown = facts.Sum(f => f.AdjustDown),
+                    currentStock = facts.Sum(f => f.Stock),
+                    sourcesWithIntake = bySource.Count(row => row.intake > 0),
+                    sourcesWithStock = bySource.Count(row => row.hospitalsWithStock > 0),
+                    hospitalsCount = byHospital.Count
+                },
+                bySourceType,
+                bySource,
+                byHospital,
+                byProductAndBloodType,
+                items,
+                totalMatched,
+                isTruncated = totalMatched > items.Count,
+                limit = safeLimit,
+                productOptions = await _context.BloodProducts.AsNoTracking()
+                    .OrderBy(product => product.ProductCode)
+                    .Select(product => new { productCode = product.ProductCode, productName = product.ProductName })
+                    .ToListAsync(cancellationToken),
+                limitations
+            });
+        }
+
         private sealed record StockSummaryRow(int HospitalId, string ProductCode, string BloodGroup, int Quantity);
         private sealed record TransitSummaryRow(int HospitalId, string? BloodGroup, int Quantity);
         private sealed record BagHistorySummary(int BloodUnitId, int Count, DateTime? LastHistoryAt);

@@ -1,0 +1,58 @@
+/* รายงานแหล่งที่มาของโลหิตระดับจังหวัด — scope ทั้งหมดด้วย .bsr-root */
+.bsr-root { --bsr-ink: #1e293b; --bsr-muted: #64748b; --bsr-line: #e2e8f0; display: grid; gap: 16px; min-width: 0; color: var(--bsr-ink); }
+.bsr-root .bsr-intro { margin: 0; padding: 10px 12px; border-left: 3px solid #5b7190; border-radius: 6px; background: #f4f7fa; color: #334155; font-size: 13px; line-height: 1.55; }
+.bsr-root .bsr-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--bsr-line); border-radius: 10px; background: #f8fafc; }
+.bsr-root .bsr-filters label { display: grid; gap: 5px; min-width: 150px; color: #475569; font-size: 12px; font-weight: 600; }
+.bsr-root .bsr-filters input, .bsr-root .bsr-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--bsr-ink); font: inherit; font-size: 13px; }
+.bsr-root .bsr-filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 8px 13px; border: 1px solid #1d4ed8; border-radius: 7px; background: #1d4ed8; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.bsr-root .bsr-filters button.bsr-secondary { border-color: #cbd5e1; background: #fff; color: #334155; }
+.bsr-root .bsr-filters button:disabled { opacity: .55; cursor: not-allowed; }
+.bsr-root .bsr-scope { margin: 0; color: var(--bsr-muted); font-size: 12px; }
+.bsr-root .bsr-cards { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; }
+.bsr-root .bsr-card { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 14px; border: 1px solid var(--bsr-line); border-top: 3px solid #94a3b8; border-radius: 12px; background: #fff; }
+.bsr-root .bsr-card > span { color: #475569; font-size: 12px; font-weight: 600; line-height: 1.4; }
+.bsr-root .bsr-card strong { font-size: 22px; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.bsr-root .bsr-card small { color: var(--bsr-muted); font-size: 11px; line-height: 1.45; }
+.bsr-root .bsr-card-total { border-top-color: #1d4ed8; }
+.bsr-root .bsr-card-hub { border-top-color: #2f855a; }
+.bsr-root .bsr-card-redcross { border-top-color: #c53030; }
+.bsr-root .bsr-card-other { border-top-color: #b7791f; }
+.bsr-root .bsr-card-stock { border-top-color: #718096; }
+.bsr-root .bsr-panel, .bsr-root .bsr-limitations { min-width: 0; padding: 18px; border: 1px solid var(--bsr-line); border-radius: 12px; background: #fff; }
+.bsr-root .bsr-panel h3, .bsr-root .bsr-limitations h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 16px; }
+.bsr-root .bsr-help { margin: -4px 0 10px; color: var(--bsr-muted); font-size: 12px; }
+.bsr-root .bsr-type-list { display: grid; gap: 8px; }
+.bsr-root .bsr-type-row { display: grid; grid-template-columns: minmax(150px, 220px) 1fr 90px; align-items: center; gap: 10px; font-size: 13px; }
+.bsr-root .bsr-type-row .bsr-sub { display: block; }
+.bsr-root .bsr-bar { height: 12px; border-radius: 99px; background: #edf2f7; overflow: hidden; }
+.bsr-root .bsr-bar > span { display: block; height: 100%; border-radius: 99px; background: #3b6ea5; }
+.bsr-root .bsr-bar-HUB > span { background: #2f855a; }
+.bsr-root .bsr-bar-RED_CROSS > span { background: #c53030; }
+.bsr-root .bsr-table-scroll { overflow-x: auto; border: 1px solid var(--bsr-line); border-radius: 10px; }
+.bsr-root .bsr-table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 12px; }
+.bsr-root .bsr-table th, .bsr-root .bsr-table td { padding: 9px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: top; }
+.bsr-root .bsr-table thead th { background: #f5f8fc; color: #475569; font-weight: 700; white-space: nowrap; }
+.bsr-root .bsr-table tfoot td { background: #f8fafc; font-weight: 700; }
+.bsr-root .bsr-number { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bsr-root .bsr-sub { display: block; color: var(--bsr-muted); font-size: 11px; font-weight: 400; }
+.bsr-root .bsr-tag { display: inline-block; padding: 2px 8px; border: 1px solid #d3dbe4; border-radius: 99px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.bsr-root .bsr-tag-HUB { border-color: #a9dcc2; background: #e6f6ee; color: #1d6b47; }
+.bsr-root .bsr-tag-RED_CROSS { border-color: #f5b5b5; background: #fdecec; color: #9b1c1c; }
+.bsr-root .bsr-tag-warn { border-style: dashed; border-color: #d6bc6a; background: #fff9e9; color: #755715; }
+.bsr-root .bsr-negative { color: #b91c1c; }
+.bsr-root .bsr-warning { margin-bottom: 10px; padding: 10px 12px; border: 1px solid #f1dfad; border-radius: 9px; background: #fff9e9; color: #755715; font-size: 12px; }
+.bsr-root .bsr-limitations { border-color: #e7d9b0; background: #fffbef; }
+.bsr-root .bsr-limitations ul { margin: 0; padding-left: 20px; color: #5b4a17; font-size: 13px; line-height: 1.6; }
+.bsr-root .bsr-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; color: var(--bsr-muted); text-align: center; font-size: 13px; }
+.bsr-root .bsr-loading { padding: 16px; color: var(--bsr-muted); text-align: center; }
+.bsr-root .bsr-error { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border: 1px solid #fecaca; border-radius: 9px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+
+@media (max-width: 1100px) { .bsr-root .bsr-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 768px) {
+  .bsr-root .bsr-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .bsr-root .bsr-filters { flex-direction: column; align-items: stretch; }
+  .bsr-root .bsr-filters label, .bsr-root .bsr-filters button { width: 100%; }
+  .bsr-root .bsr-type-row { grid-template-columns: 1fr 70px; }
+  .bsr-root .bsr-type-row .bsr-bar { grid-column: 1 / -1; grid-row: 2; }
+  .bsr-root .bsr-panel, .bsr-root .bsr-limitations { padding: 14px; }
+}

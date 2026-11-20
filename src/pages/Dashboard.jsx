@@ -1,8 +1,14 @@
-import { useState, useEffect, useRef } from "react";
+import { Fragment, useState, useEffect, useRef } from "react";
 import RequestTimelineModal from "./RequestTimelineModal"; // ปรับ Path ตามโครงสร้างโฟลเดอร์ของคุณ
 import { apiFetch } from "../api/apiClient";
+import {
+  fetchBloodSourceCatalog,
+  fetchHospitalBloodSources,
+  getBloodSourceLabel,
+} from "../api/bloodSourcesApi";
 //import Icon from "./Icon";
 import Icon from "../components/Icon";
+import { APP_VERSION } from "../data/changelog";
 
 function BottomTabPagination({
   page,
@@ -559,7 +565,6 @@ function Dashboard({
   // เก็บเฉพาะคำขอที่เข้ามาหลังจาก Dashboard โหลดครั้งแรก เพื่อไม่ติดป้าย NEW ให้รายการเก่า
   const initialRequestIdsRef = useRef(null);
   const [newRequestIds, setNewRequestIds] = useState(() => new Set());
-  const [showReleaseNotes, setShowReleaseNotes] = useState(false);
   const [isApproveModalOpen, setIsApproveModalOpen] = useState(false);
   const [selectedRequest, setSelectedRequest] = useState(null);
   const [approveMode, setApproveMode] = useState("normal"); // normal | outstanding
@@ -662,7 +667,12 @@ function Dashboard({
   const [forceUpdateTick, setForceUpdateTick] = useState(0);
 
   const [isUpdateStockModalOpen, setIsUpdateStockModalOpen] = useState(false);
+  // โครงสร้าง: { [productCode]: { [SOURCE]: { O, A, B, AB } } } แยกตามแหล่งที่มาจริงใน DB
   const [myStockData, setMyStockData] = useState({});
+  // ค่าตั้งต้นตอนเปิด Modal ใช้เทียบว่าช่องไหนถูกแก้ เพื่อส่งเฉพาะช่องที่เปลี่ยน
+  const [myStockOriginal, setMyStockOriginal] = useState({});
+  const [myStockSources, setMyStockSources] = useState([]);
+  const [myStockSourceCatalog, setMyStockSourceCatalog] = useState([]);
 
   const [selectedMessageItem, setSelectedMessageItem] = useState(null);
 
@@ -1436,40 +1446,66 @@ th { background:#f3f4f6; }
     setTimeout(() => popup.print(), 250);
   };
 
-  const handleMyStockChange = (productCode, bg, val) => {
+  const getMyStockSourceLabel = (src) =>
+    getBloodSourceLabel(src, myStockSourceCatalog);
+
+  const handleMyStockChange = (productCode, source, bg, val) => {
     const numVal = val === "" ? 0 : Math.max(0, parseInt(val, 10) || 0);
-    setMyStockData((prev) => ({
-      ...prev,
-      [productCode]: {
-        ...(prev[productCode] || { O: 0, A: 0, B: 0, AB: 0 }),
-        [bg]: numVal,
-      },
-    }));
+    setMyStockData((prev) => {
+      const product = prev[productCode] || {};
+      return {
+        ...prev,
+        [productCode]: {
+          ...product,
+          [source]: {
+            ...(product[source] || { O: 0, A: 0, B: 0, AB: 0 }),
+            [bg]: numVal,
+          },
+        },
+      };
+    });
   };
 
   const saveUpdateStock = () => {
     if (!apiBaseUrl || !myHospitalId) return;
 
-    // ส่งค่าที่แสดงใน modal ซึ่งถูก prefill จาก DB ล่าสุดแล้ว
-    // จึงไม่มีกรณี "ช่องที่ไม่ได้แก้" ถูกตีความเป็น 0 จาก state ว่าง
+    // ส่งเฉพาะช่อง (ผลิตภัณฑ์ + แหล่ง + หมู่) ที่ผู้ใช้แก้จริง พร้อมระบุ source
+    // เพื่อให้ update-quantity เขียนทับเฉพาะแถวของแหล่งนั้น ไม่กระทบแหล่งอื่น
+    // และไม่ทับยอดที่ระบบตัดจ่ายไปในระหว่างที่เปิด Modal ค้างไว้
     const payload = [];
     Object.keys(myStockData).forEach((productCode) => {
-      const groups = myStockData[productCode] || {};
-      ["O", "A", "B", "AB"].forEach((bloodGroup) => {
-        const rawValue = groups[bloodGroup];
-        const quantity =
-          rawValue === "" || rawValue === null || rawValue === undefined
-            ? 0
-            : Math.max(0, Number(rawValue) || 0);
+      const sources = myStockData[productCode] || {};
+      Object.keys(sources).forEach((source) => {
+        const groups = sources[source] || {};
+        const originalGroups = myStockOriginal[productCode]?.[source] || {};
+        ["O", "A", "B", "AB"].forEach((bloodGroup) => {
+          const rawValue = groups[bloodGroup];
+          const quantity =
+            rawValue === "" || rawValue === null || rawValue === undefined
+              ? 0
+              : Math.max(0, Number(rawValue) || 0);
+          const originalQuantity = Math.max(
+            0,
+            Number(originalGroups[bloodGroup]) || 0,
+          );
 
-        payload.push({
-          hospitalId: Number(myHospitalId),
-          productType: productCode,
-          bloodGroup,
-          quantity,
+          if (quantity === originalQuantity) return;
+
+          payload.push({
+            hospitalId: Number(myHospitalId),
+            productType: productCode,
+            bloodGroup,
+            source,
+            quantity,
+          });
         });
       });
     });
+
+    if (payload.length === 0) {
+      showToast("ℹ️ ไม่มีการเปลี่ยนแปลงยอดคลัง");
+      return;
+    }
 
     apiFetch(`${apiBaseUrl}/api/BloodBank/inventory/update-quantity`, {
       method: "POST",
@@ -1610,48 +1646,89 @@ th { background:#f3f4f6; }
       const currentStockObj =
         summary?.currentStock || summary?.CurrentStock || {};
 
-      const initialStock = {};
+      // API ปัจจุบันจัด CurrentStock เป็น Product -> Source -> BloodGroup
+      // แยกยอดตาม Source จริงใน DB (ไม่รวมเป็นยอดเดียว) เพื่อให้แก้ไข/ลดยอดได้ตรงแหล่ง
+      const readGroups = (src) => {
+        const groups = { O: 0, A: 0, B: 0, AB: 0 };
+        ["O", "A", "B", "AB"].forEach((bg) => {
+          const value = src?.[bg] ?? src?.[bg.toLowerCase()] ?? 0;
+          groups[bg] = Math.max(0, Number(value) || 0);
+        });
+        return groups;
+      };
 
+      const isBloodGroupMap = (obj) =>
+        obj &&
+        typeof obj === "object" &&
+        ["O", "A", "B", "AB"].some((bg) =>
+          Object.prototype.hasOwnProperty.call(obj, bg),
+        );
+
+      // แปลงข้อมูลแต่ละผลิตภัณฑ์เป็น { SOURCE: {O,A,B,AB} }
+      const productSourceMaps = {};
       allProducts.forEach((pName) => {
         const productKey = Object.keys(currentStockObj).find(
           (key) => key.toUpperCase() === String(pName).toUpperCase(),
         );
-
         const rawProduct = productKey ? currentStockObj[productKey] : {};
+        const bySource = {};
 
-        // API ปัจจุบันจัด CurrentStock เป็น Product -> Source -> BloodGroup
-        // รวมทุก Source ของโรงพยาบาลเพื่อให้ช่องใน Modal เป็นยอดจริงจาก DB
-        const sourceEntries =
-          rawProduct && typeof rawProduct === "object"
-            ? Object.values(rawProduct)
-            : [];
-
-        const looksLikeBloodGroupMap =
-          rawProduct &&
-          typeof rawProduct === "object" &&
-          ["O", "A", "B", "AB"].some((bg) =>
-            Object.prototype.hasOwnProperty.call(rawProduct, bg),
-          );
-
-        const sourceMaps = looksLikeBloodGroupMap
-          ? [rawProduct]
-          : sourceEntries.filter(
-              (v) => v && typeof v === "object" && !Array.isArray(v),
-            );
-
-        const total = { O: 0, A: 0, B: 0, AB: 0 };
-
-        sourceMaps.forEach((src) => {
-          ["O", "A", "B", "AB"].forEach((bg) => {
-            const value = src[bg] ?? src[bg.toLowerCase()] ?? 0;
-            total[bg] += Math.max(0, Number(value) || 0);
+        if (isBloodGroupMap(rawProduct)) {
+          // รูปแบบเก่าที่ไม่มีระดับ Source ให้ถือเป็น CENTER (ตรงกับค่า default ฝั่ง API)
+          bySource.CENTER = readGroups(rawProduct);
+        } else if (rawProduct && typeof rawProduct === "object") {
+          Object.entries(rawProduct).forEach(([srcKey, srcVal]) => {
+            if (!srcVal || typeof srcVal !== "object" || Array.isArray(srcVal))
+              return;
+            const key = String(srcKey).toUpperCase();
+            const groups = readGroups(srcVal);
+            if (bySource[key]) {
+              ["O", "A", "B", "AB"].forEach((bg) => {
+                bySource[key][bg] += groups[bg];
+              });
+            } else {
+              bySource[key] = groups;
+            }
           });
-        });
+        }
 
-        initialStock[pName] = total;
+        productSourceMaps[pName] = bySource;
       });
 
+      // รายชื่อแหล่ง: แหล่งที่โรงพยาบาลเลือกแสดง (ค่าเริ่มต้น CENTER + RED_CROSS)
+      // + ทุกแหล่งอื่นที่ยังมียอดอยู่ใน DB ของโรงพยาบาลนี้ (เพื่อไม่ให้ยอดเดิมถูกซ่อน)
+      const [catalog, hospitalSourceResult] = await Promise.all([
+        fetchBloodSourceCatalog(apiBaseUrl),
+        fetchHospitalBloodSources(apiBaseUrl, myHospitalId),
+      ]);
+      setMyStockSourceCatalog(catalog || []);
+      const sourceList = hospitalSourceResult.sources.map((s) => s.code);
+      Object.values(productSourceMaps).forEach((bySource) => {
+        Object.keys(bySource).forEach((key) => {
+          if (!sourceList.includes(key)) sourceList.push(key);
+        });
+      });
+
+      const initialStock = {};
+      const originalStock = {};
+      allProducts.forEach((pName) => {
+        initialStock[pName] = {};
+        originalStock[pName] = {};
+        sourceList.forEach((src) => {
+          const groups = productSourceMaps[pName]?.[src] || {
+            O: 0,
+            A: 0,
+            B: 0,
+            AB: 0,
+          };
+          initialStock[pName][src] = { ...groups };
+          originalStock[pName][src] = { ...groups };
+        });
+      });
+
+      setMyStockSources(sourceList);
       setMyStockData(initialStock);
+      setMyStockOriginal(originalStock);
       setIsUpdateStockModalOpen(true);
     } catch (err) {
       console.error("openUpdateStockModal error:", err);
@@ -2237,6 +2314,7 @@ th { background:#f3f4f6; }
           }
         }
       `}</style>
+      {/* 🆕 ปุ่มมีอะไรใหม่ → ไปหน้าประวัติเวอร์ชัน (ข้อมูลอยู่ที่ src/data/changelog.js) */}
       <div
         style={{
           display: "flex",
@@ -2248,8 +2326,8 @@ th { background:#f3f4f6; }
       >
         <button
           type="button"
-          onClick={() => setShowReleaseNotes((v) => !v)}
-          aria-expanded={showReleaseNotes}
+          onClick={() => setCurrentTab?.("version-history")}
+          title="ดูประวัติการอัปเดตระบบ"
           style={{
             border: "1px solid #cbd5e1",
             background: "#fff",
@@ -2261,39 +2339,9 @@ th { background:#f3f4f6; }
             cursor: "pointer",
           }}
         >
-          CRHRBU Dashboard v1.2.0 · มีอะไรใหม่
+          CRHRBU v{APP_VERSION} · มีอะไรใหม่
         </button>
       </div>
-      {showReleaseNotes && (
-        <div
-          style={{
-            marginBottom: 12,
-            padding: "10px 14px",
-            border: "1px solid #dbeafe",
-            background: "#f8fbff",
-            borderRadius: 8,
-            color: "#334155",
-            fontSize: 12,
-          }}
-        >
-          <strong>รายการเปลี่ยนแปลง v1.2.0</strong>
-          <ul style={{ margin: "6px 0 0", paddingLeft: 20 }}>
-            <li>
-              เน้นคำขอใหม่ที่เพิ่งเข้ามาด้วยป้าย NEW และแถบกะพริบแบบนุ่มนวล
-            </li>
-            <li>เพิ่มการเรียงคำขอจากใหม่ไปเก่า โดยยังคง FIFO จากเก่าไปใหม่</li>
-            <li>ปรับสีป้ายหมู่เลือด A ฟ้า, B เหลือง, AB ชมพู และ O ขาว</li>
-            <li>
-              แสดง NEW จากเวลา CreatedAt
-              เพื่อให้บัญชีผู้ใช้อื่นเห็นคำขอใหม่ตรงกัน
-            </li>
-            <li>
-              แสดง Notification เฉพาะบัญชีที่เข้าสู่ระบบ
-              และเพิ่มปุ่มรับทราบในรายละเอียดข้อความ
-            </li>
-          </ul>
-        </div>
-      )}
 
       {/* 📢 แถบประกาศแลกเปลี่ยนเลือดเมื่อมีประกาศที่ยังมีผลอยู่ */}
       {exchangeAnnouncement && (
@@ -7785,45 +7833,123 @@ th { background:#f3f4f6; }
                   <div
                     style={{
                       display: "grid",
-                      gridTemplateColumns: "repeat(4, 1fr)",
-                      gap: "15px",
+                      gridTemplateColumns: "minmax(120px, 1.4fr) repeat(4, 1fr)",
+                      gap: "8px",
+                      alignItems: "center",
                     }}
                   >
+                    <div
+                      style={{
+                        fontSize: "12px",
+                        fontWeight: "bold",
+                        color: "#64748b",
+                      }}
+                    >
+                      แหล่งที่มา
+                    </div>
                     {["O", "A", "B", "AB"].map((bg) => (
-                      <div key={bg} style={{ textAlign: "center" }}>
+                      <div
+                        key={bg}
+                        style={{
+                          textAlign: "center",
+                          fontSize: "13px",
+                          fontWeight: "bold",
+                          color: "#475569",
+                        }}
+                      >
+                        หมู่ {bg}
+                      </div>
+                    ))}
+
+                    {myStockSources.map((src) => (
+                      <Fragment key={src}>
                         <div
                           style={{
                             fontSize: "13px",
                             fontWeight: "bold",
-                            color: "#475569",
-                            marginBottom: "5px",
+                            color: "#334155",
+                            lineHeight: 1.3,
                           }}
                         >
-                          หมู่ {bg}
+                          {getMyStockSourceLabel(src)}
+                          <div
+                            style={{
+                              fontSize: "11px",
+                              fontWeight: "normal",
+                              color: "#94a3b8",
+                            }}
+                          >
+                            {src}
+                          </div>
                         </div>
-                        <input
-                          type="number"
-                          min="0"
-                          value={
-                            myStockData[pName]?.[bg] === 0
-                              ? ""
-                              : myStockData[pName]?.[bg]
-                          }
-                          placeholder="0"
-                          onChange={(e) =>
-                            handleMyStockChange(pName, bg, e.target.value)
-                          }
-                          style={{
-                            width: "100%",
-                            padding: "10px",
-                            borderRadius: "8px",
-                            border: "2px solid #cbd5e1",
-                            textAlign: "center",
-                            fontSize: "16px",
-                            fontWeight: "bold",
-                            boxSizing: "border-box",
-                          }}
-                        />
+                        {["O", "A", "B", "AB"].map((bg) => {
+                          const value = myStockData[pName]?.[src]?.[bg];
+                          const changed =
+                            (Number(value) || 0) !==
+                            (Number(myStockOriginal[pName]?.[src]?.[bg]) || 0);
+                          return (
+                            <input
+                              key={bg}
+                              type="number"
+                              min="0"
+                              value={value === 0 ? "" : (value ?? "")}
+                              placeholder="0"
+                              onChange={(e) =>
+                                handleMyStockChange(
+                                  pName,
+                                  src,
+                                  bg,
+                                  e.target.value,
+                                )
+                              }
+                              style={{
+                                width: "100%",
+                                padding: "8px",
+                                borderRadius: "8px",
+                                border: changed
+                                  ? "2px solid #2563eb"
+                                  : "2px solid #cbd5e1",
+                                background: changed ? "#eff6ff" : "#ffffff",
+                                textAlign: "center",
+                                fontSize: "15px",
+                                fontWeight: "bold",
+                                boxSizing: "border-box",
+                              }}
+                            />
+                          );
+                        })}
+                      </Fragment>
+                    ))}
+
+                    <div
+                      style={{
+                        fontSize: "13px",
+                        fontWeight: "bold",
+                        color: "#0f172a",
+                        borderTop: "1px solid #e2e8f0",
+                        paddingTop: "8px",
+                      }}
+                    >
+                      รวมทุกแหล่ง
+                    </div>
+                    {["O", "A", "B", "AB"].map((bg) => (
+                      <div
+                        key={bg}
+                        style={{
+                          textAlign: "center",
+                          fontSize: "15px",
+                          fontWeight: "bold",
+                          color: "#0f172a",
+                          borderTop: "1px solid #e2e8f0",
+                          paddingTop: "8px",
+                        }}
+                      >
+                        {myStockSources.reduce(
+                          (sum, src) =>
+                            sum +
+                            (Number(myStockData[pName]?.[src]?.[bg]) || 0),
+                          0,
+                        )}
                       </div>
                     ))}
                   </div>

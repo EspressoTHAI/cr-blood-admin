@@ -41,6 +41,11 @@ namespace CrBloodBank.Api.Data
         // 🎯 2. เพิ่มบรรทัดนี้ลงไปเพื่อลงทะเบียน DbSet สำหรับ Timeline Logs
         public DbSet<RequestStatusLog> RequestStatusLogs { get; set; }
 
+        // แหล่งที่มาของโลหิต + ประวัติยอดคลังแบบนับจำนวน (Scripts/002_create_blood_sources.sql)
+        public DbSet<BloodSource> BloodSources { get; set; }
+        public DbSet<HospitalBloodSource> HospitalBloodSources { get; set; }
+        public DbSet<HospitalStockMovement> HospitalStockMovements { get; set; }
+
         // ============================
         // Patient Refill
         // ============================

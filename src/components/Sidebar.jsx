@@ -6,6 +6,7 @@ function Sidebar({
   setCurrentTab,
   refillUnreadCount,
   exchangeBadgeCount,
+  isHubAdmin = false,
 }) {
   const menuItems = [
     {
@@ -44,6 +45,16 @@ function Sidebar({
       label: "บริหารจัดการบัญชีเจ้าหน้าที่",
       icon: "users",
     },
+    // เมนูนี้แสดงเฉพาะ HUB_ADMIN
+    ...(isHubAdmin
+      ? [
+          {
+            id: "admin-settings",
+            label: "การตั้งค่าของ admin",
+            icon: "settings",
+          },
+        ]
+      : []),
   ];
 
   const handleMenuKeyDown = (event, tabId) => {

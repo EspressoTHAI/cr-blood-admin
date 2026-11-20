@@ -11,6 +11,7 @@ import HospitalIssueSummaryReport from "../components/HospitalIssueSummaryReport
 import RationalUseReport from "../components/RationalUseReport";
 import RelativeDonorReport from "../components/RelativeDonorReport";
 import IssuedUnusedReport from "../components/IssuedUnusedReport";
+import BloodSourceReport from "../components/BloodSourceReport";
 
 function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
   const [activeReport, setActiveReport] = useState("overview");
@@ -110,6 +111,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
       icon: "package",
       title: "ถุงที่จ่ายแล้วยังไม่มีบันทึกการใช้",
       description: "ถุงที่ HUB จ่ายออก แยกว่าให้ผู้ป่วยแล้ว เลยวันหมดอายุ หรือยังไม่มีบันทึกใช้ ราย รพ.ปลายทาง",
+    },
+    {
+      id: "blood-sources",
+      icon: "globe",
+      title: "แหล่งที่มาของโลหิตจังหวัด",
+      description: "การรับเลือดเข้าคลังแยกตามแหล่ง (รพ.ศูนย์ กาชาด และแหล่งอื่น) ทั้งรายถุงและไม่มีเลขถุง ราย รพ.",
     },
   ];
 
@@ -236,6 +243,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
           />
         ) : activeReport === "issued-unused" ? (
           <IssuedUnusedReport
+            apiBaseUrl={apiBaseUrl}
+            currentUser={currentUser}
+            hospitals={reportHospitals}
+          />
+        ) : activeReport === "blood-sources" ? (
+          <BloodSourceReport
             apiBaseUrl={apiBaseUrl}
             currentUser={currentUser}
             hospitals={reportHospitals}

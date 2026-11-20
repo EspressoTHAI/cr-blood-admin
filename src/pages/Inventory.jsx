@@ -1,5 +1,12 @@
 import { useState, useEffect, useRef } from "react";
 import { apiFetch } from "../api/apiClient";
+import {
+  DEFAULT_BLOOD_SOURCES,
+  fetchBloodSourceCatalog,
+  fetchHospitalBloodSources,
+  getBloodSourceLabel,
+  saveHospitalBloodSources,
+} from "../api/bloodSourcesApi";
 import Icon from "../components/Icon";
 
 function Inventory({
@@ -123,6 +130,113 @@ function Inventory({
     user?.hospitalId || user?.hospital_id
       ? parseInt(user?.hospitalId || user?.hospital_id)
       : 1;
+
+  // =================================================================
+  // 🌟 [STATES] แหล่งที่มาของโลหิต (ทะเบียนจาก HUB_ADMIN + แหล่งที่โรงพยาบาลเลือกแสดง)
+  // ถ้ายังไม่ติดตั้งตาราง blood_sources จะใช้ CENTER + RED_CROSS เหมือนเดิม
+  // =================================================================
+  const [bloodSourceCatalog, setBloodSourceCatalog] = useState([]);
+  const [hospitalSources, setHospitalSources] = useState(DEFAULT_BLOOD_SOURCES);
+  const [sourcesInstalled, setSourcesInstalled] = useState(false);
+  const [isSourcePickerOpen, setIsSourcePickerOpen] = useState(false);
+  const [sourcePickerDraft, setSourcePickerDraft] = useState([]);
+  const [isSavingSourcePicker, setIsSavingSourcePicker] = useState(false);
+
+  const loadBloodSources = async () => {
+    const [catalog, hospitalResult] = await Promise.all([
+      fetchBloodSourceCatalog(apiBaseUrl),
+      fetchHospitalBloodSources(apiBaseUrl, currentHospitalId),
+    ]);
+    setBloodSourceCatalog(catalog || []);
+    setHospitalSources(hospitalResult.sources);
+    setSourcesInstalled(Boolean(catalog) && hospitalResult.installed);
+
+    // ถ้าแหล่งที่เลือกค้างอยู่ในฟอร์มไม่อยู่ในรายการที่แสดงแล้ว ให้เปลี่ยนเป็นแหล่งแรกของรายการ
+    const codes = hospitalResult.sources.map((s) => s.code);
+    if (codes.length > 0) {
+      setQuickStockForm((prev) =>
+        codes.includes(String(prev.source).toUpperCase())
+          ? prev
+          : { ...prev, source: codes[0] },
+      );
+      setScanBagForm((prev) =>
+        codes.includes(String(prev.source).toUpperCase())
+          ? prev
+          : { ...prev, source: codes.includes("RED_CROSS") ? "RED_CROSS" : codes[0] },
+      );
+    }
+  };
+
+  useEffect(() => {
+    if (!apiBaseUrl || !currentHospitalId) return;
+    loadBloodSources();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [apiBaseUrl, currentHospitalId]);
+
+  const sourceLabel = (code) => getBloodSourceLabel(code, bloodSourceCatalog);
+
+  const openSourcePicker = () => {
+    setSourcePickerDraft(hospitalSources.map((s) => s.code));
+    setIsSourcePickerOpen(true);
+  };
+
+  const toggleSourcePickerCode = (code) => {
+    setSourcePickerDraft((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code],
+    );
+  };
+
+  const saveSourcePicker = async () => {
+    if (sourcePickerDraft.length === 0) {
+      showToast("⚠️ กรุณาเลือกแหล่งที่มาอย่างน้อย 1 แหล่ง");
+      return;
+    }
+    setIsSavingSourcePicker(true);
+    try {
+      await saveHospitalBloodSources(apiBaseUrl, currentHospitalId, sourcePickerDraft);
+      await loadBloodSources();
+      setIsSourcePickerOpen(false);
+      showToast("✅ บันทึกแหล่งที่มาที่แสดงเรียบร้อยแล้ว");
+    } catch (err) {
+      showToast(`❌ ${err.message}`);
+    } finally {
+      setIsSavingSourcePicker(false);
+    }
+  };
+
+  const renderSourceOptions = (currentValue) => {
+    const list = [...hospitalSources];
+    const current = String(currentValue || "").toUpperCase();
+    if (current && !list.some((s) => s.code === current)) {
+      list.push({ code: current });
+    }
+    return list.map((s) => (
+      <option key={s.code} value={s.code}>
+        {sourceLabel(s.code)} ({s.code})
+      </option>
+    ));
+  };
+
+  const renderSourcePickerButton = () =>
+    sourcesInstalled ? (
+      <button
+        type="button"
+        onClick={openSourcePicker}
+        style={{
+          marginLeft: "8px",
+          padding: "2px 8px",
+          fontSize: "11px",
+          borderRadius: "6px",
+          border: "1px solid #cbd5e1",
+          background: "#f8fafc",
+          color: "#2563eb",
+          cursor: "pointer",
+          fontWeight: "bold",
+        }}
+      >
+        เลือกแหล่งที่แสดง
+      </button>
+    ) : null;
 
   // ฟังก์ชันตรวจสอบถุงเลือดที่สแกน
   const handleCheckBag = (bagNum) => {
@@ -930,6 +1044,7 @@ function Inventory({
                     }}
                   >
                     แหล่งที่มา (Source)
+                    {renderSourcePickerButton()}
                   </label>
                   <select
                     value={quickStockForm.source}
@@ -947,10 +1062,7 @@ function Inventory({
                       fontSize: "13px",
                     }}
                   >
-                    <option value="CENTER">โรงพยาบาลศูนย์ (CENTER)</option>
-                    <option value="RED_CROSS">
-                      สภากาชาดไทย (RED_CROSS)
-                    </option>
+                    {renderSourceOptions(quickStockForm.source)}
                   </select>
                 </div>
               </div>
@@ -1250,6 +1362,7 @@ function Inventory({
                     }}
                   >
                     แหล่งที่มา (Source)
+                    {renderSourcePickerButton()}
                   </label>
                   <select
                     value={scanBagForm.source}
@@ -1266,10 +1379,7 @@ function Inventory({
                       border: "1px solid #cbd5e1",
                     }}
                   >
-                    <option value="CENTER">โรงพยาบาลศูนย์ (CENTER)</option>
-                    <option value="RED_CROSS">
-                      สภากาชาดไทย (RED_CROSS)
-                    </option>
+                    {renderSourceOptions(scanBagForm.source)}
                   </select>
                 </div>
               </div>
@@ -1360,7 +1470,7 @@ function Inventory({
                       <thead><tr style={{ textAlign: "left", background: "#dbeafe" }}><th style={{ padding: "8px" }}>#</th><th style={{ padding: "8px" }}>หมายเลขถุง</th><th style={{ padding: "8px" }}>ผลิตภัณฑ์</th><th style={{ padding: "8px" }}>หมู่เลือด</th><th style={{ padding: "8px" }}>แหล่งที่มา</th><th style={{ padding: "8px" }}>หมดอายุ</th><th style={{ padding: "8px" }}>จัดการ</th></tr></thead>
                       <tbody>{pendingScannedBags.map((bag, idx) => (
                         <tr key={bag.BagNumber} style={{ borderTop: "1px solid #e2e8f0" }}>
-                          <td style={{ padding: "8px" }}>{idx + 1}</td><td style={{ padding: "8px", fontWeight: 700 }}>{bag.BagNumber}</td><td style={{ padding: "8px" }}>{bag.ProductCode}</td><td style={{ padding: "8px" }}>{bag.BloodType}</td><td style={{ padding: "8px" }}>{bag.Source === "RED_CROSS" ? "สภากาชาดไทย" : "โรงพยาบาลศูนย์"}</td><td style={{ padding: "8px" }}>{bag.ExpiryDate}</td>
+                          <td style={{ padding: "8px" }}>{idx + 1}</td><td style={{ padding: "8px", fontWeight: 700 }}>{bag.BagNumber}</td><td style={{ padding: "8px" }}>{bag.ProductCode}</td><td style={{ padding: "8px" }}>{bag.BloodType}</td><td style={{ padding: "8px" }}>{sourceLabel(bag.Source || "CENTER")}</td><td style={{ padding: "8px" }}>{bag.ExpiryDate}</td>
                           <td style={{ padding: "8px" }}><button type="button" onClick={() => setPendingScannedBags((items) => items.filter((item) => item.BagNumber !== bag.BagNumber))} style={{ border: "1px solid #fecaca", background: "#fff1f2", color: "#b91c1c", borderRadius: "6px", padding: "5px 8px", cursor: "pointer" }}>นำออก</button></td>
                         </tr>
                       ))}</tbody>
@@ -1429,11 +1539,10 @@ function Inventory({
                     </thead>
                     <tbody>
                       {scannedUnitsList.map((unit, idx) => {
-                        const rawSource = unit.source || unit.Source;
-                        const displaySource =
-                          rawSource === "RED_CROSS"
-                            ? "สภากาชาดไทย (RED_CROSS)"
-                            : "CENTER";
+                        const rawSource = String(
+                          unit.source || unit.Source || "CENTER",
+                        ).toUpperCase();
+                        const displaySource = `${sourceLabel(rawSource)} (${rawSource})`;
                         return (
                           <tr
                             key={unit.id || idx}
@@ -3296,6 +3405,122 @@ function Inventory({
           }
         }
       `}</style>
+
+      {isSourcePickerOpen && (
+        <div
+          style={{
+            position: "fixed",
+            top: 0,
+            left: 0,
+            width: "100vw",
+            height: "100vh",
+            background: "rgba(15, 23, 42, 0.6)",
+            display: "flex",
+            justifyContent: "center",
+            alignItems: "center",
+            zIndex: 4000,
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              width: "460px",
+              padding: "22px",
+              borderRadius: "16px",
+              maxHeight: "85vh",
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <h3 style={{ margin: "0 0 6px 0", fontSize: "16px", color: "#0f172a" }}>
+              เลือกแหล่งที่มาที่แสดงในคลังของโรงพยาบาล
+            </h3>
+            <p style={{ margin: "0 0 14px 0", fontSize: "12px", color: "#64748b" }}>
+              เลือกได้จากทะเบียนแหล่งที่มาของจังหวัด หากต้องการเพิ่มแหล่งใหม่
+              กรุณาติดต่อผู้ดูแลระบบโรงพยาบาลศูนย์ (HUB_ADMIN)
+            </p>
+            <div style={{ overflowY: "auto", flex: 1 }}>
+              {bloodSourceCatalog.length === 0 ? (
+                <div style={{ fontSize: "13px", color: "#94a3b8", padding: "12px 0" }}>
+                  ยังไม่มีแหล่งที่มาในทะเบียน
+                </div>
+              ) : (
+                bloodSourceCatalog.map((s) => (
+                  <label
+                    key={s.code}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "10px",
+                      padding: "8px 10px",
+                      borderRadius: "8px",
+                      border: "1px solid #e2e8f0",
+                      marginBottom: "6px",
+                      cursor: "pointer",
+                      background: sourcePickerDraft.includes(s.code)
+                        ? "#eff6ff"
+                        : "#ffffff",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={sourcePickerDraft.includes(s.code)}
+                      onChange={() => toggleSourcePickerCode(s.code)}
+                    />
+                    <span style={{ fontSize: "13px", fontWeight: "bold", color: "#334155" }}>
+                      {s.nameTh || s.code}
+                    </span>
+                    <span style={{ fontSize: "11px", color: "#94a3b8" }}>{s.code}</span>
+                  </label>
+                ))
+              )}
+            </div>
+            <div
+              style={{
+                display: "flex",
+                justifyContent: "flex-end",
+                gap: "10px",
+                marginTop: "14px",
+                paddingTop: "12px",
+                borderTop: "1px solid #e2e8f0",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setIsSourcePickerOpen(false)}
+                style={{
+                  padding: "8px 18px",
+                  background: "#f1f5f9",
+                  color: "#475569",
+                  borderRadius: "8px",
+                  border: "none",
+                  cursor: "pointer",
+                  fontWeight: "bold",
+                }}
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={saveSourcePicker}
+                disabled={isSavingSourcePicker}
+                style={{
+                  padding: "8px 18px",
+                  background: "#2563eb",
+                  color: "#fff",
+                  borderRadius: "8px",
+                  border: "none",
+                  cursor: isSavingSourcePicker ? "wait" : "pointer",
+                  fontWeight: "bold",
+                  opacity: isSavingSourcePicker ? 0.7 : 1,
+                }}
+              >
+                {isSavingSourcePicker ? "กำลังบันทึก..." : "บันทึก"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

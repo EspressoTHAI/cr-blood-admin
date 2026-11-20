@@ -487,6 +487,91 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // ============================================================
+        // ประวัติการเปลี่ยนยอดคลังแบบนับจำนวน (hospital_stock_movements)
+        // ออกแบบให้ "ไม่ทำให้การบันทึกยอดล้ม": อ่านยอดก่อนเปิด transaction และเขียน log หลัง commit
+        // ถ้ายังไม่ได้รัน Scripts/002_create_blood_sources.sql จะข้ามการบันทึก log แล้วเขียน warning แทน
+        // ============================================================
+        private static string StockKey(int hospitalId, string productType, string bloodGroup, string source) =>
+            $"{hospitalId}|{(productType ?? string.Empty).Trim().ToUpperInvariant()}|" +
+            $"{(bloodGroup ?? string.Empty).Trim().ToUpperInvariant()}|{(source ?? string.Empty).Trim().ToUpperInvariant()}";
+
+        private HospitalStockMovement NewStockMovement(int hospitalId, string productType, string bloodGroup,
+            string source, int before, int after, string action) => new HospitalStockMovement
+        {
+            HospitalId = hospitalId,
+            ProductType = productType ?? string.Empty,
+            BloodGroup = bloodGroup ?? string.Empty,
+            Source = source ?? "CENTER",
+            QtyBefore = before,
+            QtyAfter = after,
+            Delta = after - before,
+            Action = action,
+            UserId = CurrentUserId,
+            CreatedAt = DateTime.Now
+        };
+
+        private async Task<Dictionary<string, int>?> TryReadStockQuantitiesAsync(IEnumerable<int> hospitalIds)
+        {
+            var ids = hospitalIds.Where(id => id > 0).Distinct().ToList();
+            if (ids.Count == 0) return null;
+
+            var connection = _context.Database.GetDbConnection();
+            var wasClosed = connection.State == ConnectionState.Closed;
+            try
+            {
+                if (wasClosed) await connection.OpenAsync();
+                using var command = connection.CreateCommand();
+                var paramNames = new List<string>();
+                for (var i = 0; i < ids.Count; i++)
+                {
+                    var p = command.CreateParameter();
+                    p.ParameterName = $"@h{i}";
+                    p.Value = ids[i];
+                    command.Parameters.Add(p);
+                    paramNames.Add(p.ParameterName);
+                }
+                command.CommandText =
+                    "SELECT hospital_id, product_type, blood_group, source, quantity FROM hospital_blood_stocks " +
+                    $"WHERE hospital_id IN ({string.Join(",", paramNames)})";
+
+                var result = new Dictionary<string, int>();
+                using var reader = await command.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    var source = reader.IsDBNull(3) ? "CENTER" : reader.GetString(3);
+                    var key = StockKey(reader.GetInt32(0), reader.GetString(1), reader.GetString(2), source);
+                    result[key] = (result.TryGetValue(key, out var existing) ? existing : 0) + reader.GetInt32(4);
+                }
+                return result;
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Stock movement log: อ่านยอดคลังก่อนบันทึกไม่สำเร็จ จะข้ามการบันทึกประวัติ");
+                return null;
+            }
+            finally
+            {
+                if (wasClosed) await connection.CloseAsync();
+            }
+        }
+
+        private async Task TryLogStockMovementsAsync(List<HospitalStockMovement> movements)
+        {
+            if (movements == null || movements.Count == 0) return;
+            try
+            {
+                _context.HospitalStockMovements.AddRange(movements);
+                await _context.SaveChangesAsync();
+            }
+            catch (Exception ex)
+            {
+                foreach (var m in movements)
+                    _context.Entry(m).State = EntityState.Detached;
+                _logger.LogWarning(ex, "Stock movement log: บันทึกประวัติยอดคลังไม่สำเร็จ ({Count} รายการ)", movements.Count);
+            }
+        }
+
         [HttpPost("inventory/update-quantity")]
         [Authorize(Roles = "HUB_ADMIN,NODE_ADMIN,COMMUNITY_ADMIN")]
         public async Task<IActionResult> UpdateStockQuantity([FromBody] List<StockQuantityUpdateDto> payload)
@@ -520,6 +605,10 @@ namespace CrBloodBank.Api.Controllers
                     return ForbiddenScope();
             }
 
+            // อ่านยอดก่อนแก้ไว้สำหรับบันทึกประวัติ (ไม่กระทบการบันทึกยอดถ้าอ่านไม่สำเร็จ)
+            var stockBefore = await TryReadStockQuantitiesAsync(payload.Select(p => p.HospitalId));
+            var movements = new List<HospitalStockMovement>();
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -528,15 +617,25 @@ namespace CrBloodBank.Api.Controllers
                     var source = string.IsNullOrWhiteSpace(item.Source) ? "CENTER" : item.Source.ToUpper();
 
                     string sql = @"
-                INSERT INTO hospital_blood_stocks (hospital_id, product_type, blood_group, source, quantity, last_updated) 
-                VALUES ({0}, {1}, {2}, {3}, {4}, CURRENT_TIMESTAMP) 
-                ON DUPLICATE KEY UPDATE 
-                    quantity = VALUES(quantity), 
+                INSERT INTO hospital_blood_stocks (hospital_id, product_type, blood_group, source, quantity, last_updated)
+                VALUES ({0}, {1}, {2}, {3}, {4}, CURRENT_TIMESTAMP)
+                ON DUPLICATE KEY UPDATE
+                    quantity = VALUES(quantity),
                     last_updated = CURRENT_TIMESTAMP;";
 
                     await _context.Database.ExecuteSqlRawAsync(sql, item.HospitalId, item.ProductType, item.BloodGroup, source, item.Quantity);
+
+                    if (stockBefore != null)
+                    {
+                        var key = StockKey(item.HospitalId, item.ProductType, item.BloodGroup, source);
+                        var before = stockBefore.TryGetValue(key, out var q) ? q : 0;
+                        stockBefore[key] = item.Quantity;
+                        if (item.Quantity != before)
+                            movements.Add(NewStockMovement(item.HospitalId, item.ProductType, item.BloodGroup, source, before, item.Quantity, "ADJUST"));
+                    }
                 }
                 await transaction.CommitAsync();
+                await TryLogStockMovementsAsync(movements);
                 return Ok(new { status = "success", message = "อัปเดตยอดคลังเลือดเรียบร้อยแล้ว" });
             }
             catch (Exception ex)
@@ -574,6 +673,10 @@ namespace CrBloodBank.Api.Controllers
                     return ForbiddenScope();
             }
 
+            // อ่านยอดก่อนเพิ่มไว้สำหรับบันทึกประวัติ (ไม่กระทบการบันทึกยอดถ้าอ่านไม่สำเร็จ)
+            var stockBefore = await TryReadStockQuantitiesAsync(payload.Select(p => p.HospitalId));
+            var movements = new List<HospitalStockMovement>();
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -582,6 +685,16 @@ namespace CrBloodBank.Api.Controllers
                     var source = string.IsNullOrWhiteSpace(item.Source)
                         ? "CENTER"
                         : item.Source.Trim().ToUpperInvariant();
+
+                    if (stockBefore != null && item.Quantity > 0)
+                    {
+                        var key = StockKey(item.HospitalId, item.ProductType, item.BloodGroup, source);
+                        var before = stockBefore.TryGetValue(key, out var q) ? q : 0;
+                        var after = before + item.Quantity;
+                        stockBefore[key] = after;
+                        movements.Add(NewStockMovement(item.HospitalId, item.ProductType.Trim().ToUpperInvariant(),
+                            item.BloodGroup.Trim().ToUpperInvariant(), source, before, after, "QUICK_ADD"));
+                    }
 
                     string sql = @"
                         INSERT INTO hospital_blood_stocks
@@ -601,6 +714,7 @@ namespace CrBloodBank.Api.Controllers
                 }
 
                 await transaction.CommitAsync();
+                await TryLogStockMovementsAsync(movements);
                 return Ok(new { status = "success", message = "เพิ่มจำนวนถุงเลือดเข้าคลังเรียบร้อยแล้ว" });
             }
             catch (Exception ex)

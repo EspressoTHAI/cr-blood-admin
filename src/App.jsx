@@ -26,6 +26,9 @@ import Inventory from "./pages/Inventory";
 import UserManagement from "./pages/UserManagement";
 import PatientRefillView from "./pages/PatientRefillView";
 import Reports from "./pages/Reports";
+import AdminSettings from "./pages/AdminSettings";
+import VersionHistory from "./components/VersionHistory";
+import { APP_VERSION } from "./data/changelog";
 import Icon from "./components/Icon";
 import PushNotificationSettings from "./components/PushNotificationSettings";
 import {
@@ -534,6 +537,7 @@ function App() {
           setCurrentTab={setCurrentTab}
           refillUnreadCount={refillUnreadCount}
           exchangeBadgeCount={exchangeBadgeCount}
+          isHubAdmin={String(currentUser.role || "").toUpperCase() === "HUB_ADMIN"}
         />
 
         <section className="white-content-card" aria-label="เนื้อหาหน้าปัจจุบัน">
@@ -601,6 +605,22 @@ function App() {
             />
           )}
 
+          {currentTab === "admin-settings" &&
+            String(currentUser.role || "").toUpperCase() === "HUB_ADMIN" && (
+              <AdminSettings
+                apiBaseUrl={API_BASE_URL}
+                currentUser={currentUser}
+                showToast={showToast}
+              />
+            )}
+
+          {currentTab === "version-history" && (
+            <VersionHistory
+              showToast={showToast}
+              onBack={() => setCurrentTab("dashboard")}
+            />
+          )}
+
           {currentTab === "users" && (
             <UserManagement
               apiBaseUrl={API_BASE_URL}
@@ -628,6 +648,23 @@ function App() {
           © 2026 Chiang Rai Provincial Blood Logistics Network Developed by
           Agekachan Parameeyong All Rights Reserved.
         </div>
+        <button
+          type="button"
+          onClick={() => setCurrentTab("version-history")}
+          title="ดูประวัติการอัปเดตระบบ"
+          style={{
+            marginTop: "4px",
+            background: "none",
+            border: 0,
+            padding: 0,
+            color: "#ffffff",
+            font: "inherit",
+            textDecoration: "underline",
+            cursor: "pointer",
+          }}
+        >
+          เวอร์ชัน {APP_VERSION}
+        </button>
       </footer>
     </div>
   );
