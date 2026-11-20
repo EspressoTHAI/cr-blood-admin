@@ -140,6 +140,8 @@ builder.Services.Configure<VapidOptions>(
 builder.Services.AddScoped<IPushNotificationService, PushNotificationService>();
 builder.Services.AddHostedService<BloodAlertBackgroundService>();
 builder.Services.AddHostedService<PickupDeadlineBackgroundService>();
+builder.Services.AddScoped<PatientRefillAlertService>();
+builder.Services.AddHostedService<PatientRefillAlertBackgroundService>();
 builder.Services.AddHttpClient();
 builder.Services.AddMemoryCache();
 

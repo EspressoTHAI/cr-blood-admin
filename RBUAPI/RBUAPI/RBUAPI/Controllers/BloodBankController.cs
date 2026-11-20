@@ -3767,6 +3767,12 @@ namespace CrBloodBank.Api.Controllers
                 _context.PatientRefills.Add(refillItem);
                 await _context.SaveChangesAsync();
 
+                // แจ้งโรงพยาบาลปลายทาง (กระดิ่ง + Push ไม่มีข้อมูลผู้ป่วย) หลังบันทึกสำเร็จ
+                // ข้อผิดพลาดของการแจ้งเตือนไม่ทำให้การบันทึกรายการล้ม
+                var refillAlerts = HttpContext.RequestServices
+                    .GetRequiredService<CrBloodBank.Api.Services.PatientRefillAlertService>();
+                await refillAlerts.NotifyNewRefillAsync(refillItem);
+
                 return Ok(new { success = true, message = "✅ บันทึกและส่งข้อมูลการส่งต่อผู้ป่วยสำเร็จ!" });
             }
             catch (Exception ex)
@@ -3777,107 +3783,18 @@ namespace CrBloodBank.Api.Controllers
 
         // ============================================================
         // Patient Refill Pickup Deadline Notification
-        // แจ้งเตือนเฉพาะผู้ใช้ของโรงพยาบาลปลายทาง เมื่อเหลือไม่เกิน 2 วัน
-        // และยังไม่ได้รับเลือด (Dispensed/Transfused)
-        // ใช้ Notification เดิมของระบบ และป้องกันการสร้างซ้ำรายเหตุการณ์
+        // ใช้ PatientRefillAlertService ร่วมกับ PatientRefillAlertBackgroundService (ตรวจทุก 30 นาที)
+        // แจ้งเมื่อเหลือไม่เกิน 2 วัน / วันสุดท้าย / เลยกำหนดแล้วยังไม่รับ (แจ้ง HUB_ADMIN ด้วย)
+        // สร้าง Notification ในระบบ + Push (ไม่มีข้อมูลผู้ป่วย) และกันการแจ้งซ้ำรายเหตุการณ์
         // ============================================================
         private async Task<int> CreatePatientRefillDeadlineNotificationsAsync(int hospitalId)
         {
             if (hospitalId <= 0)
                 return 0;
 
-            var today = DateTime.Today;
-            var dueSoonLimit = today.AddDays(2);
-
-            var refills = await _context.PatientRefills
-                .Where(r => r.DestinationHospitalId == hospitalId
-                    && (r.Status == "Pending" || r.Status == "Acknowledged")
-                    && r.PickupEndDate.Date >= today
-                    && r.PickupEndDate.Date <= dueSoonLimit)
-                .OrderBy(r => r.PickupEndDate)
-                .ToListAsync();
-
-            if (!refills.Any())
-                return 0;
-
-            var users = await _context.Users
-                .Where(u => u.HospitalId == hospitalId)
-                .ToListAsync();
-
-            if (!users.Any())
-                return 0;
-
-            int createdCount = 0;
-            var userIds = users.Select(u => u.Id).ToList();
-
-            foreach (var refill in refills)
-            {
-                int daysLeft = (refill.PickupEndDate.Date - today).Days;
-                string eventType = daysLeft == 0
-                    ? "PickupDeadlineToday"
-                    : "PickupDeadlineSoon";
-
-                bool alreadyNotified = await _context.Notifications.AnyAsync(n =>
-                    n.UserId.HasValue
-                    && userIds.Contains(n.UserId.Value)
-                    && n.ReferenceType == "PatientRefill"
-                    && n.ReferenceId == refill.Id
-                    && n.Type == eventType);
-
-                if (alreadyNotified)
-                    continue;
-
-                string title;
-                string message;
-
-                if (daysLeft == 0)
-                {
-                    title = "🚨 วันนี้วันสุดท้ายที่รับเลือด";
-                    message = $"รายการเติมเลือด #{refill.Id} สำหรับผู้ป่วย {refill.PatientName} ถึงกำหนดรับเลือดวันนี้ ({refill.PickupEndDate:dd/MM/yyyy}) กรุณามารับเลือดโดยเร็ว";
-                }
-                else
-                {
-                    title = "⏰ ใกล้ถึงกำหนดรับเลือด";
-                    message = $"รายการเติมเลือด #{refill.Id} สำหรับผู้ป่วย {refill.PatientName} เหลือ {daysLeft} วัน (รับได้ถึง {refill.PickupEndDate:dd/MM/yyyy}) กรุณาเตรียมมารับเลือด";
-                }
-
-                foreach (var user in users)
-                {
-                    _context.Notifications.Add(new Notification
-                    {
-                        UserId = user.Id,
-                        ReferenceType = "PatientRefill",
-                        ReferenceId = refill.Id,
-                        Title = title,
-                        Message = message,
-                        Type = eventType,
-                        IsRead = false,
-                        CreatedAt = DateTime.Now
-                    });
-
-                    createdCount++;
-
-                    if (user.IsReceiveAlert && !string.IsNullOrEmpty(user.OneplatformToken))
-                    {
-                        try
-                        {
-                            //await _oneplatform.SendToUserAsync(
-                            //    user.OneplatformToken,
-                            //    $"{title}\n{message}",
-                            //    user.OneplatformToken);
-                        }
-                        catch (Exception ex)
-                        {
-                            Console.WriteLine($"[Oneplatform Warning] Patient Refill Deadline User {user.Id}: {ex.Message}");
-                        }
-                    }
-                }
-            }
-
-            if (createdCount > 0)
-                await _context.SaveChangesAsync();
-
-            return createdCount;
+            var refillAlerts = HttpContext.RequestServices
+                .GetRequiredService<CrBloodBank.Api.Services.PatientRefillAlertService>();
+            return await refillAlerts.CheckPickupDeadlinesAsync(hospitalId);
         }
 
         [HttpGet("patient-refill/inbox/{hospitalId}")]
