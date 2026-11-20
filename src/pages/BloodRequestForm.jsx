@@ -162,8 +162,6 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       if (
         !requestForm.patientName ||
         !requestForm.diagnosis ||
-        requestForm.hb === "" ||
-        requestForm.hct === "" ||
         !requestForm.productCode
       ) {
         showToast(
@@ -172,13 +170,22 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
         return;
       }
 
+      // มติที่ประชุม: กรอก Hemoglobin หรือ Hematocrit อย่างน้อย 1 ช่อง
+      const hasHb = String(requestForm.hb ?? "").trim() !== "";
+      const hasHct = String(requestForm.hct ?? "").trim() !== "";
+      if (!hasHb && !hasHct) {
+        showToast("⚠️ กรุณากรอก Hemoglobin หรือ Hematocrit อย่างน้อย 1 ช่อง");
+        return;
+      }
+
+      // ตรวจช่วงค่าเฉพาะช่องที่กรอก
       const hbVal = parseFloat(requestForm.hb);
       const hctVal = parseFloat(requestForm.hct);
-      if (hbVal < 0 || hbVal > 25) {
+      if (hasHb && (!Number.isFinite(hbVal) || hbVal < 0 || hbVal > 25)) {
         showToast("⚠️ ค่า Hb ต้องอยู่ระหว่าง 0 - 25 g/dL");
         return;
       }
-      if (hctVal < 0 || hctVal > 80) {
+      if (hasHct && (!Number.isFinite(hctVal) || hctVal < 0 || hctVal > 80)) {
         showToast("⚠️ ค่า Hct ต้องอยู่ระหว่าง 0 - 80 %");
         return;
       }
@@ -253,8 +260,15 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       diagnosis:
         requestType === "patient" ? requestForm.diagnosis.trim() : null,
       ward: requestType === "patient" ? requestForm.ward.trim() : null,
-      hbLevel: requestType === "patient" ? parseFloat(requestForm.hb) : null,
-      hctLevel: requestType === "patient" ? parseFloat(requestForm.hct) : null,
+      // ช่องที่ไม่ได้กรอกส่งเป็น null (หลังบ้านและฐานข้อมูลรองรับค่าว่าง)
+      hbLevel:
+        requestType === "patient" && String(requestForm.hb ?? "").trim() !== ""
+          ? parseFloat(requestForm.hb)
+          : null,
+      hctLevel:
+        requestType === "patient" && String(requestForm.hct ?? "").trim() !== ""
+          ? parseFloat(requestForm.hct)
+          : null,
       allergyHistory:
         requestType === "patient" ? requestForm.allergyHistory.trim() : null,
       requestReason: finalReason,
@@ -506,7 +520,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
               </div>
               <div className="form-group-grid triple">
                 <div className="input-block">
-                  <label>Hemoglobin (Hb) [0-25] *</label>
+                  <label>Hemoglobin (Hb) [0-25] **</label>
                   <div className="input-unit-group">
                     <input
                       type="number"
@@ -522,7 +536,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                   </div>
                 </div>
                 <div className="input-block">
-                  <label>Hematocrit (Hct) [0-80] *</label>
+                  <label>Hematocrit (Hct) [0-80] **</label>
                   <div className="input-unit-group">
                     <input
                       type="number"
@@ -555,6 +569,9 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                     </option>
                   </select>
                 </div>
+              </div>
+              <div style={{ marginTop: "6px", fontSize: "12px", color: "#64748b" }}>
+                ** กรอก Hemoglobin หรือ Hematocrit อย่างน้อย 1 ช่อง (กรอกทั้งสองช่องได้)
               </div>
 
               {/* MODULE 2 (v2.0): Allergy History Input */}

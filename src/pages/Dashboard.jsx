@@ -4139,7 +4139,7 @@ th { background:#f3f4f6; }
                         textAlign: "left",
                       }}
                     >
-                      Hb
+                      Hb / Hct
                     </th>
                     <th
                       style={{
@@ -4493,7 +4493,24 @@ th { background:#f3f4f6; }
                         >
                           {isStock
                             ? "-"
-                            : `${req.hbLevel || req.HbLevel || "-"} g/dL`}
+                            : (() => {
+                                // คำขอกรอก Hb หรือ Hct อย่างน้อย 1 ค่า: แสดงค่าที่มี
+                                const hbValue = req.hbLevel ?? req.HbLevel;
+                                const hctValue = req.hctLevel ?? req.HctLevel;
+                                const hasHbValue = hbValue !== null && hbValue !== undefined && hbValue !== "";
+                                const hasHctValue = hctValue !== null && hctValue !== undefined && hctValue !== "";
+                                if (!hasHbValue && !hasHctValue) return "-";
+                                return (
+                                  <>
+                                    {hasHbValue && <div>Hb {hbValue} g/dL</div>}
+                                    {hasHctValue && (
+                                      <div style={{ color: hasHbValue ? "#94a3b8" : "#475569" }}>
+                                        Hct {hctValue} %
+                                      </div>
+                                    )}
+                                  </>
+                                );
+                              })()}
                         </td>
                         <td
                           style={{ padding: "14px 10px", textAlign: "center" }}
