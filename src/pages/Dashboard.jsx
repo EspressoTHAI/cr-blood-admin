@@ -990,25 +990,29 @@ function Dashboard({
       });
   }, [apiBaseUrl, uId, setVisibleHospitals]);
 
+  // App.jsx polling ข้อมูลคลังทุก 5 วินาที ทำให้ `hospitals` เป็น array ใหม่ทุกรอบ
+  // จึงใช้ "รายการ id โรงพยาบาล" เป็น dependency แทน เพื่อไม่ให้ค่าการแสดงผลถูกรีเซ็ตทุก 5 วินาที
+  const hospitalIdsKey = (hospitals || [])
+    .map((h) => h.hospitalId || h.HospitalId || h.id)
+    .join(",");
+
   useEffect(() => {
-    if (!rawPreferences || hospitals?.length === 0 || allProducts?.length === 0)
+    if (!rawPreferences || !hospitalIdsKey || allProducts?.length === 0)
       return;
 
     const hiddenProdsMapping = rawPreferences.hiddenProductNames || {};
     const initialVisibleProducts = {};
 
-    hospitals.forEach((h) => {
-      const hId = h.hospitalId || h.HospitalId || h.id;
+    hospitalIdsKey.split(",").forEach((hId) => {
       initialVisibleProducts[hId] = {};
-      const currentHiddenList =
-        hiddenProdsMapping[hId] || hiddenProdsMapping[String(hId)] || [];
+      const currentHiddenList = hiddenProdsMapping[hId] || [];
       allProducts.forEach((p) => {
         initialVisibleProducts[hId][p] = !currentHiddenList.includes(p);
       });
     });
 
     setVisibleProducts(initialVisibleProducts);
-  }, [rawPreferences, allProducts, hospitals]);
+  }, [rawPreferences, allProducts, hospitalIdsKey]);
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -7722,6 +7726,7 @@ th { background:#f3f4f6; }
           setVisibleHospitals={setVisibleHospitals}
           visibleProducts={visibleProducts}
           setVisibleProducts={setVisibleProducts}
+          onSaved={setRawPreferences}
           onClose={() => setIsModalOpen(false)}
           apiBaseUrl={apiBaseUrl}
           uId={uId}
@@ -8249,6 +8254,7 @@ function DashboardViewSettingModal({
   setVisibleHospitals,
   visibleProducts,
   setVisibleProducts,
+  onSaved,
   onClose,
   apiBaseUrl,
   uId,
@@ -8262,19 +8268,34 @@ function DashboardViewSettingModal({
       "",
   );
 
+  // แก้ไขในแบบร่างภายใน Modal ก่อน (ไม่ถูก polling ของ Dashboard เขียนทับ)
+  // กดบันทึกสำเร็จจึงนำไปใช้กับ Dashboard / กดปิดหรือยกเลิก = ทิ้งแบบร่าง
+  const [draftHospitals, setDraftHospitals] = useState(() => ({
+    ...(visibleHospitals || {}),
+  }));
+  const [draftProducts, setDraftProducts] = useState(() => {
+    const copy = {};
+    Object.keys(visibleProducts || {}).forEach((hId) => {
+      copy[hId] = { ...(visibleProducts[hId] || {}) };
+    });
+    return copy;
+  });
+  const [isSaving, setIsSaving] = useState(false);
+
   const handleSavePreferences = () => {
+    if (isSaving) return;
     if (!apiBaseUrl || !uId) {
       onClose();
       return;
     }
 
-    const hiddenHospitalIds = Object.keys(visibleHospitals || {})
-      .filter((hId) => visibleHospitals[hId] === true)
+    const hiddenHospitalIds = Object.keys(draftHospitals || {})
+      .filter((hId) => draftHospitals[hId] === true)
       .map((hId) => Number(hId));
 
     const hiddenProductNames = {};
-    Object.keys(visibleProducts || {}).forEach((hId) => {
-      const prodsObj = visibleProducts[hId] || {};
+    Object.keys(draftProducts || {}).forEach((hId) => {
+      const prodsObj = draftProducts[hId] || {};
       const hiddenList = Object.keys(prodsObj).filter(
         (p) => prodsObj[p] === false,
       );
@@ -8289,6 +8310,7 @@ function DashboardViewSettingModal({
       hiddenProductNames,
     };
 
+    setIsSaving(true);
     // แก้ไข Endpoint ให้ตรงกับ Controller (save-dashboard-view)
     apiFetch(`${apiBaseUrl}/api/BloodBank/user/save-dashboard-view`, {
       method: "POST",
@@ -8300,13 +8322,19 @@ function DashboardViewSettingModal({
         return res.json().catch(() => ({}));
       })
       .then(() => {
+        // นำค่าไปใช้กับ Dashboard ทันที และอัปเดตค่าอ้างอิงที่บันทึกแล้ว
+        // เพื่อไม่ให้การรีเฟรช/polling ดึงค่าเก่ากลับมาแสดง
+        if (setVisibleHospitals) setVisibleHospitals(draftHospitals);
+        if (setVisibleProducts) setVisibleProducts(draftProducts);
+        if (onSaved) onSaved({ hiddenHospitalIds, hiddenProductNames });
         if (showToast) showToast("👁️ บันทึกการตั้งค่ามุมมองเรียบร้อยแล้ว");
         onClose();
       })
       .catch((err) => {
+        // คงหน้าต่างและค่าที่แก้ไว้ เพื่อให้กดบันทึกซ้ำได้
         if (showToast) showToast(`❌ ${err.message}`);
-        onClose();
-      });
+      })
+      .finally(() => setIsSaving(false));
   };
 
   return (
@@ -8447,7 +8475,7 @@ function DashboardViewSettingModal({
               {hospitals.map((h) => {
                 const hId = h.hospitalId || h.id || h.HospitalId;
                 const hName = h.hospitalName || h.name || h.HospitalName;
-                const isHidden = (visibleHospitals || {})[hId] === true;
+                const isHidden = (draftHospitals || {})[hId] === true;
                 return (
                   <label
                     key={hId}
@@ -8476,12 +8504,10 @@ function DashboardViewSettingModal({
                       checked={!isHidden}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        if (setVisibleHospitals) {
-                          setVisibleHospitals((prev) => ({
-                            ...prev,
-                            [hId]: !checked,
-                          }));
-                        }
+                        setDraftHospitals((prev) => ({
+                          ...prev,
+                          [hId]: !checked,
+                        }));
                       }}
                       style={{
                         width: "18px",
@@ -8556,7 +8582,7 @@ function DashboardViewSettingModal({
             >
               {allProducts.map((pName) => {
                 const isVisible =
-                  (visibleProducts[selectedHospForProducts] || {})[pName] !==
+                  (draftProducts[selectedHospForProducts] || {})[pName] !==
                   false;
 
                 return (
@@ -8596,7 +8622,7 @@ function DashboardViewSettingModal({
                       checked={isVisible}
                       onChange={(e) => {
                         const checked = e.target.checked;
-                        setVisibleProducts((prev) => ({
+                        setDraftProducts((prev) => ({
                           ...prev,
                           [selectedHospForProducts]: {
                             ...(prev[selectedHospForProducts] || {}),
@@ -8645,14 +8671,16 @@ function DashboardViewSettingModal({
           <button
             type="button"
             onClick={handleSavePreferences}
+            disabled={isSaving}
             style={{
               padding: "9px 20px",
               background: "#2563eb",
               color: "#fff",
               borderRadius: "8px",
               border: "none",
-              cursor: "pointer",
+              cursor: isSaving ? "wait" : "pointer",
               fontWeight: "bold",
+              opacity: isSaving ? 0.7 : 1,
             }}
           >
             <Icon
@@ -8664,7 +8692,7 @@ function DashboardViewSettingModal({
                 marginRight: "5px",
               }}
             />
-            บันทึกการตั้งค่า
+            {isSaving ? "กำลังบันทึก..." : "บันทึกการตั้งค่า"}
           </button>
         </div>
       </div>
