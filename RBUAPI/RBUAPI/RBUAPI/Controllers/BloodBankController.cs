@@ -1789,10 +1789,15 @@ namespace CrBloodBank.Api.Controllers
                     // registered in inventory. Do not treat that placeholder as verified clinical data.
                     bool expiryVerified = await _context.BloodUnitHistories.AnyAsync(h =>
                         h.BloodUnitId == unit.Id && (h.ActionType == "Receive" || h.ActionType == "Import"));
-                    if (!expiryVerified)
+                    DateTime actualExpiry = default;
+                    var hasSubmittedExpiry = payload.ExpiryDates != null &&
+                        payload.ExpiryDates.TryGetValue(bagNumber, out actualExpiry);
+                    if (!expiryVerified && !hasSubmittedExpiry)
+                        return BadRequest(new { message = $"ถุง {bagNumber} ยังไม่มีวันหมดอายุที่ยืนยันแล้ว กรุณากรอกวันหมดอายุตามฉลากจริงก่อนรับ" });
+
+                    if (hasSubmittedExpiry)
                     {
-                        if (payload.ExpiryDates == null || !payload.ExpiryDates.TryGetValue(bagNumber, out var actualExpiry))
-                            return BadRequest(new { message = $"ถุง {bagNumber} ยังไม่มีวันหมดอายุที่ยืนยันแล้ว กรุณากรอกวันหมดอายุตามฉลากจริงก่อนรับ" });
+                        // ปลายทางแก้วันหมดอายุตามฉลากจริงได้ทุกถุง (ถุงที่ยังไม่เคยยืนยันต้องส่งมาเสมอ)
                         if (actualExpiry.Date < DateTime.Today)
                             return BadRequest(new { message = $"ถุง {bagNumber} หมดอายุตามฉลากแล้ว ไม่สามารถยืนยันรับเข้าคลังได้" });
                         unit.ExpiryDate = actualExpiry.Date;
@@ -1811,7 +1816,8 @@ namespace CrBloodBank.Api.Controllers
                     // อัปเดตแบบ atomic โดยตรวจทั้งสถานะ ใบจ่าย และโรงพยาบาลปลายทาง
                     // ป้องกันการรับซ้ำหรือรับถุงที่ไม่ได้อยู่ในใบจ่ายนี้
                     var transitioned = await _context.Database.ExecuteSqlRawAsync(
-                        "UPDATE bloodunits SET Status = 'Available' WHERE id = {0} AND Status = 'InTransit' AND BloodRequestId = {1} AND HospitalId = {2}",
+                        // ใช้ชื่อคอลัมน์จริงของตาราง bloodunits (snake_case) — เดิมใช้ BloodRequestId/HospitalId ทำให้ error 500
+                        "UPDATE bloodunits SET Status = 'Available' WHERE id = {0} AND Status = 'InTransit' AND blood_request_id = {1} AND hospital_id = {2}",
                         unit.Id, id, targetHospitalId);
                     if (transitioned != 1)
                         return Conflict(new { message = $"ถุง {unit.BagNumber} ถูกเปลี่ยนสถานะไปแล้ว กรุณารีเฟรชรายการ" });

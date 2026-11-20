@@ -2307,6 +2307,10 @@ namespace CrBloodBank.Api.Controllers
                 where history.ActionType == "Receive"
                       && history.Remarks != null
                       && history.Remarks.StartsWith(BagIntakeRemarkPrefix)
+                      // ไม่นับถุงที่มาถึงจากการจ่ายของ รพ.ศูนย์ (มีประวัติ Shipping ก่อนรับ) ซึ่งบางครั้งถูกสแกนรับผ่านหน้า Inventory
+                      && !_context.BloodUnitHistories.Any(shipping => shipping.BloodUnitId == history.BloodUnitId
+                            && shipping.ActionType == "Shipping"
+                            && shipping.CreatedAt <= history.CreatedAt)
                 select new
                 {
                     history.Id,
@@ -2605,7 +2609,7 @@ namespace CrBloodBank.Api.Controllers
 
             var limitations = new List<string>
             {
-                "\"รับเข้ารายถุง\" นับจากประวัติการสแกนรับถุงเข้าคลัง (Receive ที่บันทึกว่า \"สแกนรับถุงโลหิตเข้าคลังเรียบร้อย\") ไม่รวมการรับถุงที่ รพ.ศูนย์ จ่ายผ่านใบเบิก เพื่อไม่ให้นับการกระจายภายในเครือข่ายซ้ำ",
+                "\"รับเข้ารายถุง\" นับจากประวัติการสแกนรับถุงเข้าคลัง (Receive ที่บันทึกว่า \"สแกนรับถุงโลหิตเข้าคลังเรียบร้อย\") ไม่รวมการรับถุงที่ รพ.ศูนย์ จ่ายผ่านใบเบิก (ถุงที่มีประวัติ Shipping ก่อนรับ) เพื่อไม่ให้นับการกระจายภายในเครือข่ายซ้ำ",
                 "แหล่งที่มาของถุงใช้ค่า source ปัจจุบันของถุง ถ้าถุงเดียวกันถูกสแกนรับเข้าซ้ำ ระบบเดิมจะเขียนทับ source ด้วยค่าล่าสุด",
                 "\"เพิ่มยอดด่วน\" และ \"ปรับยอด\" มีประวัติเฉพาะตั้งแต่ติดตั้งตาราง hospital_stock_movements เป็นต้นไป ข้อมูลก่อนหน้านั้นไม่มีประวัติ",
                 "\"ปรับยอดเพิ่ม/ลด\" จากหน้า Dashboard อาจเป็นการแก้ตัวเลขให้ตรงคลังจริง ไม่ใช่การรับเข้าเสมอ จึงแยกแสดงและไม่รวมใน \"รับเข้ารวม\"",

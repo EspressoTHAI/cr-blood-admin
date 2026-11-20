@@ -8,6 +8,7 @@ import {
   saveHospitalBloodSources,
 } from "../api/bloodSourcesApi";
 import Icon from "../components/Icon";
+import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
 
 function Inventory({
   barcodeQuery,
@@ -174,6 +175,43 @@ function Inventory({
   }, [apiBaseUrl, currentHospitalId]);
 
   const sourceLabel = (code) => getBloodSourceLabel(code, bloodSourceCatalog);
+
+  // =================================================================
+  // 🌟 รับเลือดจากใบจ่ายของ รพ.ศูนย์ (component กลางเดียวกับแท็บรอตรวจรับใน Dashboard)
+  // ถุงที่อยู่ระหว่างขนส่งมายังโรงพยาบาลนี้ ต้องรับผ่านใบจ่าย ไม่ใช่ add-batch
+  // เพื่อคงแหล่งที่มาเดิม ตรวจใบจ่าย/โรงพยาบาลปลายทาง และตรวจวันหมดอายุ
+  // =================================================================
+  const isHubUser = String(user?.role || "").toUpperCase() === "HUB_ADMIN";
+  const [hubInTransitBags, setHubInTransitBags] = useState({});
+  const [hubReceiveBag, setHubReceiveBag] = useState("");
+  const [hubReceiveCount, setHubReceiveCount] = useState(0);
+  // โหมดของวิธีที่ 2: "manual" = ถุงจากแหล่งอื่น (กรอกเอง) / "hub" = ถุงจากใบจ่าย รพ.ศูนย์
+  const [scanMode, setScanMode] = useState("manual");
+
+  const loadHubInTransitBags = async () => {
+    if (isHubUser || !apiBaseUrl) return;
+    try {
+      const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/requests/receive-pending`);
+      if (!res.ok) return;
+      const rows = await res.json().catch(() => []);
+      const map = {};
+      (Array.isArray(rows) ? rows : []).forEach((row) => {
+        (row.units || []).forEach((unit) => {
+          const bag = String(unit.bagNumber || unit.BagNumber || "").trim().toUpperCase();
+          if (bag) map[bag] = row.requestId;
+        });
+      });
+      setHubInTransitBags(map);
+      setHubReceiveCount(Array.isArray(rows) ? rows.length : 0);
+    } catch (err) {
+      console.error("load receive-pending error:", err);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "scanBag") loadHubInTransitBags();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, apiBaseUrl, isHubUser]);
 
   const openSourcePicker = () => {
     setSourcePickerDraft(hospitalSources.map((s) => s.code));
@@ -533,6 +571,18 @@ function Inventory({
     if (isSubmittingScan) return;
 
     const bagNumber = normalizeBagNumber(scanBagForm.bagNumber);
+
+    // ถุงที่ รพ.ศูนย์ ส่งมาและรอตรวจรับ → พาไปรับผ่านใบจ่าย (ไม่บันทึกผ่าน add-batch)
+    if (bagNumber && hubInTransitBags[bagNumber]) {
+      showToast(
+        `ℹ️ ถุง ${bagNumber} มาจากใบจ่าย #${hubInTransitBags[bagNumber]} ของโรงพยาบาลศูนย์ — กรุณาตรวจรับผ่านใบจ่าย`,
+      );
+      setScanBagForm((previous) => ({ ...previous, bagNumber: "" }));
+      setHubReceiveBag(bagNumber);
+      setScanMode("hub");
+      return;
+    }
+
     if (!bagNumber || !scanBagForm.expiryDate) {
       showToast("⚠️ กรุณาระบุหมายเลขถุงเลือดและวันหมดอายุให้ครบถ้วน");
       requestAnimationFrame(() => scanBarcodeInputRef.current?.focus());
@@ -923,7 +973,7 @@ function Inventory({
           onClick={() => setActiveTab("scanBag")}
           style={getTabStyle(activeTab === "scanBag")}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", whiteSpace: "nowrap" }}><Icon name="camera" size={16} /> วิธีที่ 2: รับถุงเลือดเข้าคลัง (Scan Blood Bag)</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", whiteSpace: "nowrap" }}><Icon name="camera" size={16} /> วิธีที่ 2: รับถุงเลือดที่มีเลขถุง (Scan Blood Bag)</span>
         </button>
 
         <button
@@ -1250,6 +1300,45 @@ function Inventory({
               border: "1px solid #bbf7d0",
             }}
           >
+            {/* ปุ่มสลับ: ถุงจากแหล่งอื่น (กรอกเอง) / ถุงจากใบจ่าย รพ.ศูนย์ (ใช้ข้อมูลที่ รพ.ศูนย์ สแกนไว้) */}
+            {!isHubUser && (
+              <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "16px" }}>
+                <button
+                  type="button"
+                  onClick={() => setScanMode("manual")}
+                  style={getTabStyle(scanMode === "manual")}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", whiteSpace: "nowrap" }}>
+                    <Icon name="camera" size={16} /> ถุงจากแหล่งอื่น (กรอกเอง)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScanMode("hub")}
+                  style={getTabStyle(scanMode === "hub")}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", whiteSpace: "nowrap" }}>
+                    <Icon name="deliveryTruck" size={16} /> ถุงจากใบจ่าย รพ.ศูนย์
+                    {hubReceiveCount > 0 ? ` (${hubReceiveCount} ใบรอรับ)` : ""}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {scanMode === "hub" && !isHubUser ? (
+              <ReceiveShipmentPanel
+                apiBaseUrl={apiBaseUrl}
+                showToast={showToast}
+                onCountChange={setHubReceiveCount}
+                initialBagNumber={hubReceiveBag}
+                onInitialBagHandled={() => setHubReceiveBag("")}
+                onReceived={() => {
+                  loadHubInTransitBags();
+                  if (onActionRefresh) onActionRefresh();
+                }}
+              />
+            ) : (
+              <>
             <h3
               style={{
                 margin: "0 0 8px 0",
@@ -1591,6 +1680,8 @@ function Inventory({
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
         )}
 

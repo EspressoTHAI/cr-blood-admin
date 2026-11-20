@@ -1,0 +1,45 @@
+/* หน้าจอรับเลือดจากใบจ่ายของ รพ.ศูนย์ (ใช้ร่วม Dashboard + Inventory) — scope ด้วย .rsp-root */
+.rsp-root { --rsp-ink: #1e293b; --rsp-muted: #64748b; --rsp-line: #e2e8f0; display: grid; gap: 14px; min-width: 0; color: var(--rsp-ink); }
+.rsp-root .rsp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.rsp-root .rsp-head h4 { margin: 0; font-size: 15px; }
+.rsp-root .rsp-head p { margin: 4px 0 0; color: var(--rsp-muted); font-size: 12px; }
+.rsp-root .rsp-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 7px 14px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #334155; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rsp-root .rsp-btn:disabled { opacity: .55; cursor: not-allowed; }
+.rsp-root .rsp-btn-primary { border-color: #15803d; background: #15803d; color: #fff; }
+.rsp-root .rsp-btn-blue { border-color: #1d4ed8; background: #1d4ed8; color: #fff; }
+.rsp-root .rsp-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+.rsp-root .rsp-card { display: grid; gap: 4px; padding: 14px; border: 1px solid var(--rsp-line); border-radius: 12px; background: #fff; font-size: 13px; }
+.rsp-root .rsp-card.rsp-active { border: 2px solid #15803d; background: #f0fdf4; }
+.rsp-root .rsp-card-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.rsp-root .rsp-pill { display: inline-block; padding: 2px 8px; border-radius: 99px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.rsp-root .rsp-pill-green { background: #dcfce7; color: #166534; }
+.rsp-root .rsp-panel { display: grid; gap: 12px; padding: 16px; border: 1px solid #bbf7d0; border-radius: 12px; background: #fff; }
+.rsp-root .rsp-scan { display: flex; gap: 8px; flex-wrap: wrap; }
+.rsp-root .rsp-scan input { flex: 1; min-width: 200px; min-height: 40px; padding: 8px 12px; border: 2px solid #22c55e; border-radius: 8px; font: inherit; font-size: 14px; }
+.rsp-root .rsp-hint { padding: 9px 12px; border-radius: 8px; background: #f8fafc; color: #475569; font-size: 12px; line-height: 1.55; }
+.rsp-root .rsp-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+.rsp-root .rsp-table-scroll { overflow-x: auto; border: 1px solid var(--rsp-line); border-radius: 10px; }
+.rsp-root .rsp-table { width: 100%; min-width: 640px; border-collapse: collapse; font-size: 13px; }
+.rsp-root .rsp-table th, .rsp-root .rsp-table td { padding: 8px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: middle; }
+.rsp-root .rsp-table thead th { background: #f0fdf4; color: #166534; font-weight: 700; white-space: nowrap; }
+.rsp-root .rsp-table tr.rsp-checked td { background: #f0fdf4; }
+.rsp-root .rsp-table input[type="date"] { min-height: 34px; padding: 4px 8px; border: 1px solid #cbd5e1; border-radius: 6px; font: inherit; font-size: 13px; }
+.rsp-root .rsp-table input[type="date"].rsp-invalid { border: 2px solid #f59e0b; background: #fffbeb; }
+.rsp-root .rsp-table input[type="checkbox"] { width: 18px; height: 18px; cursor: pointer; }
+.rsp-root .rsp-warn-tag { display: inline-block; margin-top: 3px; padding: 1px 7px; border-radius: 99px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; }
+.rsp-root .rsp-err { color: #b91c1c; font-size: 11px; font-weight: 600; }
+.rsp-root .rsp-empty { padding: 26px 16px; border: 1px dashed #cbd5e1; border-radius: 10px; color: var(--rsp-muted); text-align: center; font-size: 13px; }
+.rsp-root .rsp-footer { display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+
+.rsp-root .rsp-overlay { position: fixed; inset: 0; z-index: 5000; display: flex; align-items: center; justify-content: center; padding: 12px; background: rgba(15, 23, 42, .6); }
+.rsp-root .rsp-modal { display: flex; flex-direction: column; gap: 12px; width: 560px; max-width: 100%; max-height: calc(100dvh - 24px); padding: 20px; overflow-y: auto; border-radius: 14px; background: #fff; }
+.rsp-root .rsp-modal h4 { margin: 0; font-size: 16px; }
+.rsp-root .rsp-danger { padding: 10px 12px; border: 1px solid #fecaca; border-radius: 9px; background: #fef2f2; color: #b91c1c; font-size: 13px; font-weight: 600; }
+.rsp-root .rsp-summary { margin: 0; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.rsp-root .rsp-ack { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rsp-root .rsp-ack input { width: 18px; height: 18px; margin-top: 1px; }
+
+@media (max-width: 768px) {
+  .rsp-root .rsp-scan input, .rsp-root .rsp-scan .rsp-btn { width: 100%; }
+  .rsp-root .rsp-footer .rsp-btn { flex: 1; justify-content: center; }
+}
