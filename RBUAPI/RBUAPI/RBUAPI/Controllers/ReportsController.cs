@@ -115,6 +115,18 @@ namespace CrBloodBank.Api.Controllers
 
             var requestCountByHospital = requestSummaries.ToDictionary(summary => summary.hospitalId);
             var stockRows = await ReadStockSummaryAsync(scopedHospitalId, cancellationToken);
+            // ชนิดผลิตภัณฑ์ที่ต้องแสดงแม้ยอดเป็น 0: ใช้ทะเบียน bloodproducts ถ้าไม่มีข้อมูลใช้ค่าเดิม PRC / FFP / PC / CRYO
+            var registeredProductCodes = await _context.BloodProducts
+                .AsNoTracking()
+                .Select(product => product.ProductCode)
+                .ToListAsync(cancellationToken);
+            var defaultProductKeys = registeredProductCodes
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Select(code => code.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            if (defaultProductKeys.Length == 0)
+                defaultProductKeys = new[] { "PRC", "FFP", "PC", "CRYO" };
             var inTransitRows = await _context.BloodUnits
                 .AsNoTracking()
                 .Where(unit => unit.Status == "InTransit" && (!scopedHospitalId.HasValue || unit.HospitalId == scopedHospitalId.Value))
@@ -168,7 +180,7 @@ namespace CrBloodBank.Api.Controllers
                 var transit = transitByHospital.GetValueOrDefault(hospital.hospitalId) ?? new List<TransitSummaryRow>();
                 requestCountByHospital.TryGetValue(hospital.hospitalId, out var requests);
                 var stockByGroup = BuildQuantityMap(stocks, row => row.BloodGroup, new[] { "O", "A", "B", "AB" });
-                var stockByProduct = BuildQuantityMap(stocks, row => row.ProductCode, new[] { "PRC", "FFP", "PC", "CRYO" });
+                var stockByProduct = BuildQuantityMap(stocks, row => row.ProductCode, defaultProductKeys);
                 var transitByGroup = transit.ToDictionary(row => row.BloodGroup ?? "", row => row.Quantity, StringComparer.OrdinalIgnoreCase);
                 return new
                 {
@@ -200,7 +212,7 @@ namespace CrBloodBank.Api.Controllers
             .ToList();
 
             var stockByGroupOverall = BuildQuantityMap(stockRows, row => row.BloodGroup, new[] { "O", "A", "B", "AB" });
-            var stockByProductOverall = BuildQuantityMap(stockRows, row => row.ProductCode, new[] { "PRC", "FFP", "PC", "CRYO" });
+            var stockByProductOverall = BuildQuantityMap(stockRows, row => row.ProductCode, defaultProductKeys);
             var transitByGroupOverall = inTransitRows
                 .GroupBy(row => row.BloodGroup ?? "", StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.Sum(row => row.Quantity), StringComparer.OrdinalIgnoreCase);

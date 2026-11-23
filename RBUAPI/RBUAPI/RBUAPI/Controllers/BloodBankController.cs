@@ -2522,14 +2522,40 @@ namespace CrBloodBank.Api.Controllers
                     return NotFound(new { message = $"❌ ไม่พบหมายเลขถุงเลือด {cleanBagNum} ในระบบ" });
                 }
 
+                // ชนิดผลิตภัณฑ์และวันหมดอายุเก็บอยู่ใน Note ของประกาศ รูปแบบ [PRC] Exp: dd/MM/yyyy | หมายเหตุ
+                // ใช้ค่าจริงจากประกาศ ห้ามสร้างวันหมดอายุสมมติ (+30 วัน) เหมือนกฎของ exchange/match
+                var exchangeNote = exchangePost.Note ?? string.Empty;
+                var exchangeProductMatch = System.Text.RegularExpressions.Regex.Match(exchangeNote, @"^\s*\[([^\]]+)\]");
+                var exchangeProductCode = exchangeProductMatch.Success && !string.IsNullOrWhiteSpace(exchangeProductMatch.Groups[1].Value)
+                    ? exchangeProductMatch.Groups[1].Value.Trim().ToUpperInvariant()
+                    : "PRC";
+
+                var exchangeExpiryMatch = System.Text.RegularExpressions.Regex.Match(
+                    exchangeNote,
+                    @"Exp:\s*(\d{2}/\d{2}/\d{4})",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                if (!exchangeExpiryMatch.Success || !DateTime.TryParseExact(
+                    exchangeExpiryMatch.Groups[1].Value,
+                    "dd/MM/yyyy",
+                    System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None,
+                    out var exchangeExpiryDate))
+                {
+                    return Conflict(new { message = $"❌ ประกาศของถุง {cleanBagNum} ไม่มีวันหมดอายุที่ถูกต้อง กรุณารับเข้าคลังผ่านเมนูรับถุงเลือดเข้าคลัง (วิธีที่ 2) และกรอกวันหมดอายุตามฉลากถุง" });
+                }
+                if (exchangeExpiryDate.Date < DateTime.Today)
+                {
+                    return Conflict(new { message = $"❌ ถุงเลือด {cleanBagNum} หมดอายุแล้ว ({exchangeExpiryDate:dd/MM/yyyy}) ไม่สามารถรับเข้าคลังได้" });
+                }
+
                 bloodUnit = new BloodUnit
                 {
                     BagNumber = exchangePost.BagNumber,
                     BloodType = exchangePost.BloodGroup,
-                    ProductCode = "PRC",
+                    ProductCode = exchangeProductCode,
                     Status = "Available",
                     HospitalId = targetLocId > 0 ? targetLocId : (exchangePost.TargetHospitalId ?? 1),
-                    ExpiryDate = DateTime.Now.AddDays(30)
+                    ExpiryDate = exchangeExpiryDate
                 };
                 _context.BloodUnits.Add(bloodUnit);
             }

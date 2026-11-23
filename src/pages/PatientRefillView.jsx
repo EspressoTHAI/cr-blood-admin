@@ -2,6 +2,13 @@ import { apiFetch } from "../api/apiClient";
 import React, { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
 import Icon from "../components/Icon";
+import {
+  DEFAULT_BLOOD_PRODUCTS,
+  fetchBloodProducts,
+  getBloodProductLabel,
+  getDefaultProductCode,
+  matchProductCode,
+} from "../api/bloodProductsApi";
 
 function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   // 'inbox' | 'outbox' | 'create'
@@ -109,6 +116,28 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
     }
   }, [apiBaseUrl, myHospitalId, isHubAdmin]);
 
+  // 🎯 ชนิดผลิตภัณฑ์จากทะเบียน bloodproducts (ถ้าโหลดไม่สำเร็จใช้ PRC / FFP / PC / CRYO)
+  const [bloodProducts, setBloodProducts] = useState(DEFAULT_BLOOD_PRODUCTS);
+  const defaultProductCode = getDefaultProductCode(bloodProducts);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    let cancelled = false;
+    fetchBloodProducts(apiBaseUrl).then(({ products }) => {
+      if (cancelled) return;
+      setBloodProducts(products);
+      setFormData((prev) => ({
+        ...prev,
+        productCode:
+          matchProductCode(products, prev.productCode) ||
+          getDefaultProductCode(products),
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl]);
+
   // 🎯 กรองรายการ Outbox ตามช่วงวันที่ และ โรงพยาบาล
   const filteredOutboxList = outboxList.filter((item) => {
     const appDate = item.appointmentDate?.split("T")[0];
@@ -184,7 +213,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
           patientName: "",
           hn: "",
           bloodType: "O",
-          productCode: "PRC",
+          productCode: defaultProductCode,
           amount: 1,
           bagNumbers: "",
           destinationHospitalId: "",
@@ -1317,8 +1346,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               <label style={{ fontSize: "13px", fontWeight: "bold" }}>
                 ชนิดผลิตภัณฑ์*:
               </label>
-              <input
-                type="text"
+              <select
                 required
                 value={formData.productCode}
                 onChange={(e) =>
@@ -1331,7 +1359,13 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   border: "1px solid #cbd5e1",
                   marginTop: "4px",
                 }}
-              />
+              >
+                {bloodProducts.map((p) => (
+                  <option key={p.id} value={p.productCode}>
+                    {getBloodProductLabel(p)}
+                  </option>
+                ))}
+              </select>
             </div>
             <div>
               <label style={{ fontSize: "13px", fontWeight: "bold" }}>

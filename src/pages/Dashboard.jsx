@@ -8,6 +8,10 @@ import {
 } from "../api/bloodSourcesApi";
 //import Icon from "./Icon";
 import Icon from "../components/Icon";
+import {
+  DEFAULT_BLOOD_PRODUCTS,
+  fetchBloodProducts,
+} from "../api/bloodProductsApi";
 import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
 import { APP_VERSION } from "../data/changelog";
 
@@ -803,15 +807,16 @@ function Dashboard({
 
   useEffect(() => {
     if (!apiBaseUrl) return;
-    apiFetch(`${apiBaseUrl}/api/BloodBank/products`)
-      .then((res) => res.json())
-      .then((data) => {
-        const productNames = data.map((p) =>
-          (p.productCode || p.ProductCode || p.code || "").trim().toUpperCase(),
-        );
-        setAllProducts([...new Set(productNames)]);
-      })
-      .catch((err) => console.error("❌ ดึงข้อมูล Products ไม่ได้:", err));
+    let cancelled = false;
+    // ถ้าโหลดไม่สำเร็จ fetchBloodProducts จะคืนค่าสำรอง PRC / FFP / PC / CRYO
+    fetchBloodProducts(apiBaseUrl).then(({ products }) => {
+      if (cancelled) return;
+      const productNames = products.map((p) => p.productCode.toUpperCase());
+      setAllProducts([...new Set(productNames)]);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [apiBaseUrl]);
 
   useEffect(() => {
@@ -1402,7 +1407,7 @@ th { background:#f3f4f6; }
     const productCodes =
       Array.isArray(allProducts) && allProducts.length > 0
         ? allProducts
-        : ["PRC", "FFP", "PC"];
+        : DEFAULT_BLOOD_PRODUCTS.map((p) => p.productCode);
 
     const defaultData = [];
 
@@ -3174,7 +3179,7 @@ th { background:#f3f4f6; }
                             req.PatientName ||
                             "ขอเติมคลังสำรอง"}{" "}
                           - ขอ {getAmountFromReq(req)} ถุง (
-                          {req.productCode || req.ProductCode || "PRC"})
+                          {req.productCode || req.ProductCode || "-"})
                         </div>
                       </div>
                     );

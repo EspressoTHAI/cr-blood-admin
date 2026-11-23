@@ -7,6 +7,14 @@ import {
   getBloodSourceLabel,
   saveHospitalBloodSources,
 } from "../api/bloodSourcesApi";
+import {
+  DEFAULT_BLOOD_PRODUCTS,
+  fetchBloodProducts,
+  getBloodProductLabel,
+  getDefaultProductCode,
+  matchProductCode,
+  withCurrentProduct,
+} from "../api/bloodProductsApi";
 import Icon from "../components/Icon";
 import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
 
@@ -175,6 +183,39 @@ function Inventory({
   }, [apiBaseUrl, currentHospitalId]);
 
   const sourceLabel = (code) => getBloodSourceLabel(code, bloodSourceCatalog);
+
+  // =================================================================
+  // 🌟 [STATES] ชนิดผลิตภัณฑ์โลหิต (ทะเบียนจากตาราง bloodproducts)
+  // ถ้าโหลดไม่สำเร็จจะใช้ PRC / FFP / PC / CRYO เหมือนเดิม
+  // =================================================================
+  const [bloodProducts, setBloodProducts] = useState(DEFAULT_BLOOD_PRODUCTS);
+  const defaultProductCode = getDefaultProductCode(bloodProducts);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    let cancelled = false;
+    fetchBloodProducts(apiBaseUrl).then(({ products }) => {
+      if (cancelled) return;
+      setBloodProducts(products);
+      // ถ้ารหัสที่ค้างอยู่ในฟอร์มไม่อยู่ในทะเบียน ให้เปลี่ยนเป็นค่าเริ่มต้นของทะเบียน
+      const fallback = getDefaultProductCode(products);
+      setQuickStockForm((prev) => ({
+        ...prev,
+        productType: matchProductCode(products, prev.productType) || fallback,
+      }));
+      setScanBagForm((prev) => ({
+        ...prev,
+        productCode: matchProductCode(products, prev.productCode) || fallback,
+      }));
+      setExchangeForm((prev) => ({
+        ...prev,
+        productCode: matchProductCode(products, prev.productCode) || fallback,
+      }));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl]);
 
   // =================================================================
   // 🌟 รับเลือดจากใบจ่ายของ รพ.ศูนย์ (component กลางเดียวกับแท็บรอตรวจรับใน Dashboard)
@@ -758,7 +799,7 @@ function Inventory({
           bagNumber: "",
           bloodGroup: "O",
           rh: "Positive",
-          productCode: "PRC",
+          productCode: defaultProductCode,
           expiryDate: "",
           note: "",
           urgencyLevel: "NORMAL",
@@ -775,7 +816,7 @@ function Inventory({
     // ข้อมูลสินค้า/วันหมดอายุเดิมถูกเก็บรวมใน Note รูปแบบ [PRC] Exp: dd/MM/yyyy | หมายเหตุ
     const rawNote = String(post.note || "");
     const metaMatch = rawNote.match(/^\s*\[([^\]]+)\]\s*Exp:\s*([^|]+)\|?/i);
-    const productCode = metaMatch?.[1]?.trim() || "PRC";
+    const productCode = metaMatch?.[1]?.trim() || defaultProductCode;
     const expiryText = metaMatch?.[2]?.trim() || "";
     const expiryParts = expiryText.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
     const expiryDate = expiryParts
@@ -1077,10 +1118,11 @@ function Inventory({
                       fontSize: "13px",
                     }}
                   >
-                    <option value="PRC">Packed Red Cells (PRC)</option>
-                    <option value="FFP">Fresh Frozen Plasma (FFP)</option>
-                    <option value="PC">Platelet Concentrate (PC)</option>
-                    <option value="CRYO">Cryoprecipitate (CRYO)</option>
+                    {bloodProducts.map((p) => (
+                      <option key={p.id} value={p.productCode}>
+                        {getBloodProductLabel(p)}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div style={{ flex: 1 }}>
@@ -1399,10 +1441,11 @@ function Inventory({
                       border: "1px solid #cbd5e1",
                     }}
                   >
-                    <option value="PRC">Packed Red Cells (PRC)</option>
-                    <option value="FFP">Fresh Frozen Plasma (FFP)</option>
-                    <option value="PC">Platelet Concentrate (PC)</option>
-                    <option value="CRYO">Cryoprecipitate (CRYO)</option>
+                    {bloodProducts.map((p) => (
+                      <option key={p.id} value={p.productCode}>
+                        {getBloodProductLabel(p)}
+                      </option>
+                    ))}
                   </select>
                 </div>
 
@@ -2851,10 +2894,11 @@ function Inventory({
                           borderRadius: "6px",
                         }}
                       >
-                        <option value="PRC">Packed Red Cells (PRC)</option>
-                        <option value="FFP">Fresh Frozen Plasma (FFP)</option>
-                        <option value="PC">Platelet Concentrate (PC)</option>
-                        <option value="CRYO">Cryoprecipitate (CRYO)</option>
+                        {bloodProducts.map((p) => (
+                          <option key={p.id} value={p.productCode}>
+                            {getBloodProductLabel(p)}
+                          </option>
+                        ))}
                       </select>
                     </div>
                     <div>
@@ -3363,7 +3407,7 @@ function Inventory({
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", color: "#475569", fontWeight: 700 }}>ผลิตภัณฑ์เลือด
                 <select value={exchangeEditForm.productCode} onChange={(e) => setExchangeEditForm({ ...exchangeEditForm, productCode: e.target.value })} style={{ width: "100%", padding: "10px", border: "1px solid #cbd5e1", borderRadius: "7px", background: "white" }}>
-                  {["PRC", "LPRC", "FFP", "PC", "อื่น ๆ"].map((type) => <option key={type} value={type}>{type}</option>)}
+                  {withCurrentProduct(bloodProducts, exchangeEditForm.productCode).map((p) => <option key={p.id} value={p.productCode}>{getBloodProductLabel(p)}</option>)}
                 </select>
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", color: "#475569", fontWeight: 700 }}>วันหมดอายุ
