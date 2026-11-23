@@ -145,6 +145,40 @@ public class UserController : ControllerBase
         return Ok(new { message = "User rejected." });
     }
 
+    // ตรวจว่าข้อมูลผู้ใช้ที่จำเป็นต่อการส่งใบคำขอเบิกเลือดครบหรือยัง (อ่านอย่างเดียว)
+    // คืนค่าเฉพาะ true/false ไม่ส่งเลขบัตรประจำตัวประชาชนกลับไป
+    [HttpGet("me/profile-status")]
+    public async Task<IActionResult> GetMyProfileStatus()
+    {
+        var subject = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (!int.TryParse(subject, out var currentUserId))
+        {
+            return Unauthorized(new { message = "Invalid session." });
+        }
+
+        var profile = await _context.Users
+            .AsNoTracking()
+            .Where(u => u.Id == currentUserId)
+            .Select(u => new
+            {
+                hasHospital = u.HospitalId.HasValue,
+                hasNationalId = u.NationId != null && u.NationId.Trim() != ""
+            })
+            .FirstOrDefaultAsync();
+
+        if (profile == null)
+        {
+            return NotFound(new { message = "User not found." });
+        }
+
+        return Ok(new
+        {
+            profile.hasHospital,
+            profile.hasNationalId,
+            isComplete = profile.hasHospital && profile.hasNationalId
+        });
+    }
+
     private bool IsCurrentUserOrHubAdmin(int userId)
     {
         if (User.IsInRole("HUB_ADMIN"))

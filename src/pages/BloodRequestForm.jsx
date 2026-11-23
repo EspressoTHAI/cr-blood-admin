@@ -134,9 +134,42 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
     loadBloodProducts();
   }, [apiBaseUrl]);
 
+  // --- ตรวจข้อมูลผู้ใช้ก่อนส่งใบคำขอ (ต้องมีโรงพยาบาลต้นสังกัดและเลขบัตรประจำตัวประชาชน) ---
+  // null = ยังไม่ทราบ/ตรวจไม่สำเร็จ (ไม่บล็อกที่หน้าบ้าน หลังบ้านยังตรวจซ้ำทุกครั้ง)
+  const [profileStatus, setProfileStatus] = useState(null);
+
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    let cancelled = false;
+    apiFetch(`${apiBaseUrl}/api/user/me/profile-status`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && data) setProfileStatus(data);
+      })
+      .catch((err) => console.error("Error loading profile status:", err));
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBaseUrl, user?.id]);
+
+  const isProfileIncomplete = profileStatus?.isComplete === false;
+  const missingProfileItems = [
+    profileStatus?.hasHospital === false ? "โรงพยาบาลต้นสังกัด" : null,
+    profileStatus?.hasNationalId === false ? "เลขบัตรประจำตัวประชาชน" : null,
+  ].filter(Boolean);
+  const profileIncompleteMessage = `ข้อมูลผู้ใช้งานยังไม่ได้รับการอัปเดต${
+    missingProfileItems.length ? ` (${missingProfileItems.join(" / ")})` : ""
+  } โปรดติดต่อผู้ดูแลระบบ (Admin) ก่อนใช้งาน`;
+
   // --- บันทึกใบคำขอเบิกเลือด ---
   const handleRequestSubmit = (e) => {
     e.preventDefault();
+
+    if (isProfileIncomplete) {
+      showToast(`⚠️ ${profileIncompleteMessage}`);
+      setIsGuidelineModalOpen(false);
+      return;
+    }
 
     if (requestForm.amount === "" || Number(requestForm.amount) <= 0 || !Number.isFinite(Number(requestForm.amount))) {
       showToast("⚠️ จำนวนยูนิตที่ขอเบิกต้องมากกว่า 0");
@@ -286,8 +319,16 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
     })
-      .then((res) => {
-        if (!res.ok) throw new Error("ไม่สามารถบันทึกได้");
+      .then(async (res) => {
+        if (!res.ok) {
+          // แสดงข้อความจากหลังบ้าน เช่น ข้อมูลผู้ใช้ยังไม่ครบ / โรงพยาบาลไม่ตรงกับบัญชี
+          const body = await res.json().catch(() => null);
+          if (body?.code === "PROFILE_INCOMPLETE") {
+            setProfileStatus((prev) => ({ ...(prev || {}), isComplete: false }));
+            setIsGuidelineModalOpen(false);
+          }
+          throw new Error(body?.message || "ไม่สามารถบันทึกได้");
+        }
         return res.json();
       })
       .then(() => {
@@ -367,6 +408,34 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       </div>
 
       <div className="form-container-white-modern">
+        {hasRequestAccess && isProfileIncomplete && (
+          <div
+            role="alert"
+            style={{
+              display: "flex",
+              alignItems: "flex-start",
+              gap: "10px",
+              marginBottom: "20px",
+              padding: "14px 16px",
+              background: "#fef2f2",
+              border: "1px solid #fca5a5",
+              borderRadius: "10px",
+              color: "#991b1b",
+              fontSize: "14px",
+              fontWeight: 600,
+              lineHeight: 1.6,
+            }}
+          >
+            <Icon name="warning" size={20} />
+            <div>
+              {profileIncompleteMessage}
+              <div style={{ fontSize: "12px", fontWeight: 400, color: "#7f1d1d" }}>
+                ระบบจะยังไม่อนุญาตให้ส่งใบคำขอเบิกเลือดจนกว่าผู้ดูแลระบบจะอัปเดตข้อมูล
+                หลังผู้ดูแลระบบอัปเดตแล้ว กรุณาออกจากระบบและเข้าสู่ระบบใหม่
+              </div>
+            </div>
+          </div>
+        )}
         <form onSubmit={handleRequestSubmit} className="clinical-blood-form">
           {/* MODULE 1 (v2.0): Toggle Request Type */}
           <div style={{ marginBottom: "25px" }}>
@@ -1075,7 +1144,14 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
               <button
                 type="submit"
                 className="btn-submit-clinical-form"
-                style={{ marginTop: "30px" }}
+                disabled={isProfileIncomplete}
+                title={isProfileIncomplete ? profileIncompleteMessage : undefined}
+                style={{
+                  marginTop: "30px",
+                  ...(isProfileIncomplete
+                    ? { opacity: 0.5, cursor: "not-allowed" }
+                    : {}),
+                }}
               >
                 <><Icon name="outbox" size={18} /> ส่งคำขอสนับสนุนโลหิต</>
               </button>

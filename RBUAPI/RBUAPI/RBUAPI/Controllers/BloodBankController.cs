@@ -1422,6 +1422,42 @@ namespace CrBloodBank.Api.Controllers
             if (dto == null)
                 return BadRequest("ข้อมูลไม่ถูกต้อง");
 
+            // ผู้ใช้ต้องมีโรงพยาบาลต้นสังกัดและเลขบัตรประจำตัวประชาชนในระบบก่อนส่งใบคำขอ (ทุกบทบาท)
+            // อ่านจากฐานข้อมูลโดยตรง ไม่เชื่อค่าโรงพยาบาลที่หน้าบ้านส่งมา
+            // เพื่อไม่ให้คำขอของผู้ใช้ที่ยังไม่ได้กำหนดโรงพยาบาลไปตกเป็นของ รพ.ศูนย์ (id=1)
+            var requester = CurrentUserId.HasValue
+                ? await _context.Users
+                    .AsNoTracking()
+                    .Where(u => u.Id == CurrentUserId.Value)
+                    .Select(u => new { u.HospitalId, u.NationId })
+                    .FirstOrDefaultAsync()
+                : null;
+            if (requester == null)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งาน กรุณาเข้าสู่ระบบใหม่" });
+
+            var missingProfileItems = new List<string>();
+            if (!requester.HospitalId.HasValue) missingProfileItems.Add("โรงพยาบาลต้นสังกัด");
+            if (string.IsNullOrWhiteSpace(requester.NationId)) missingProfileItems.Add("เลขบัตรประจำตัวประชาชน");
+            if (missingProfileItems.Count > 0)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    code = "PROFILE_INCOMPLETE",
+                    message = $"ข้อมูลผู้ใช้งานยังไม่ได้รับการอัปเดต ({string.Join(" / ", missingProfileItems)}) โปรดติดต่อผู้ดูแลระบบ (Admin) ก่อนใช้งาน"
+                });
+            }
+
+            if (dto.RequestingHospitalId != requester.HospitalId.Value)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    code = "HOSPITAL_MISMATCH",
+                    message = "โรงพยาบาลในใบคำขอไม่ตรงกับโรงพยาบาลต้นสังกัดของบัญชี กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่"
+                });
+            }
+
             string reqType = string.IsNullOrWhiteSpace(dto.RequestType) ? "Patient" : dto.RequestType.Trim();
 
             if (reqType.Equals("Patient", StringComparison.OrdinalIgnoreCase))
