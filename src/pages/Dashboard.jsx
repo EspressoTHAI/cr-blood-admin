@@ -712,6 +712,14 @@ function Dashboard({
     }
   }, [requests, soundEnabled, user]);
 
+  // โหลดทะเบียนแหล่งที่มาครั้งเดียว ใช้เป็นชื่อแสดงผลในการ์ดคลังเลือด (ถ้าโหลดไม่ได้ใช้ชื่อสำรอง)
+  useEffect(() => {
+    if (!apiBaseUrl) return;
+    fetchBloodSourceCatalog(apiBaseUrl).then((catalog) => {
+      if (catalog) setMyStockSourceCatalog(catalog);
+    });
+  }, [apiBaseUrl]);
+
   useEffect(() => {
     if (!apiBaseUrl || !uId) return;
     apiFetch(`${apiBaseUrl}/api/BloodBank/requests/read-ids/${uId}`)
@@ -2703,20 +2711,8 @@ th { background:#f3f4f6; }
                                       0,
                                   );
 
-                                  // ป้ายกำกับย่อสำหรับแต่ละ Source
-                                  let label = srcKey;
-                                  if (srcKey.toUpperCase() === "CENTER")
-                                    label = "รพ.ศูนย์";
-                                  else if (srcKey.toUpperCase() === "RED_CROSS")
-                                    label = "กาชาด";
-                                  else if (
-                                    srcKey.toUpperCase() === "UNIV_HOSPITAL"
-                                  )
-                                    label = "มหาลัย";
-                                  else if (
-                                    srcKey.toUpperCase() === "PRIVATE_HOSPITAL"
-                                  )
-                                    label = "เอกชน";
+                                  // ป้ายกำกับแต่ละ Source: ใช้ชื่อจากทะเบียนแหล่งที่มา (ชื่อสำรอง/รหัส ถ้าไม่พบ)
+                                  const label = getMyStockSourceLabel(srcKey);
 
                                   return (
                                     <div
