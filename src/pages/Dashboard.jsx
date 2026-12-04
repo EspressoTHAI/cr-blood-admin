@@ -14,6 +14,9 @@ import {
   fetchBloodProducts,
 } from "../api/bloodProductsApi";
 import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
+import BagCorrectionModal from "../components/BagCorrectionModal";
+import RequestEditModal from "../components/RequestEditModal";
+import RowActionMenu from "../components/RowActionMenu";
 import { APP_VERSION } from "../data/changelog";
 
 function BottomTabPagination({
@@ -696,6 +699,10 @@ function Dashboard({
 
   // Modal รายละเอียดใบคำขอ (ใช้ในแท็บด้านล่าง)
   const [detailRequestId, setDetailRequestId] = useState(null);
+  // หน้าต่างแก้ไขถุงเลือดหลังอนุมัติ / ยกเลิกการส่งขนส่ง (HUB_ADMIN)
+  const [bagCorrectionRequestId, setBagCorrectionRequestId] = useState(null);
+  // หน้าต่างแก้ไขข้อมูลใบคำขอ (สิทธิ์รายช่องตรวจที่หลังบ้าน)
+  const [editRequestId, setEditRequestId] = useState(null);
 
   const uId = user?.id || user?.Id || user?.userId || user?.user_id;
   const myHospitalId = user?.hospitalId || user?.hospital_id || 1;
@@ -2164,6 +2171,42 @@ th { background:#f3f4f6; }
   const renderBottomRowActions = (requestId, hospitalId, options = {}) => {
     if (!requestId || !canViewRequestDetail(hospitalId)) return "-";
     const fullRequest = findRequestById(requestId);
+    // แท็บด้านล่าง: Timeline เป็นปุ่มแยก ส่วนปุ่มอื่นอยู่ในเมนู ⋯ (เรียกฟังก์ชันเดิมทั้งหมด)
+    const canHubCorrect =
+      isHubAdmin &&
+      ["approved", "outstanding", "shipping"].includes(
+        String(fullRequest?.status ?? fullRequest?.Status ?? "").toLowerCase(),
+      );
+    const menuItems = [
+      {
+        key: "detail",
+        label: "👁️ รายละเอียด",
+        onClick: () => setDetailRequestId(requestId),
+        title: "ดูรายละเอียดใบคำขอ",
+      },
+    ];
+    if (canHubCorrect) {
+      menuItems.push({
+        key: "edit",
+        label: "✏️ แก้ไขใบคำขอ",
+        onClick: () => setEditRequestId(requestId),
+        title: "แก้ไขข้อมูลใบคำขอ (เฉพาะข้อมูลที่ไม่กระทบถุง)",
+      });
+      menuItems.push({
+        key: "bags",
+        label: "🩸 แก้ไขถุง",
+        onClick: () => setBagCorrectionRequestId(requestId),
+        title: "แก้ไขถุงที่ยิงผิด / ยกเลิกการส่งขนส่ง",
+      });
+    }
+    if (canPrintRequestSlip(fullRequest)) {
+      menuItems.push({
+        key: "print",
+        label: "🖨️ พิมพ์ใบเบิก",
+        onClick: () => handlePrintBloodRequestForDriver(fullRequest),
+        title: "พิมพ์ใบเบิกเลือด",
+      });
+    }
     return (
       <div
         style={{
@@ -2175,15 +2218,6 @@ th { background:#f3f4f6; }
       >
         <button
           type="button"
-          onClick={() => setDetailRequestId(requestId)}
-          style={{ ...bottomActionButtonStyle, color: "#0369a1" }}
-          title="ดูรายละเอียดใบคำขอ"
-        >
-          <Icon name="eye" size={14} />
-          รายละเอียด
-        </button>
-        <button
-          type="button"
           onClick={() => handleOpenTimelineModal(requestId)}
           style={bottomActionButtonStyle}
           title="ดูประวัติการดำเนินการ (Audit Timeline Logs)"
@@ -2191,22 +2225,7 @@ th { background:#f3f4f6; }
           <Icon name="clipboard" size={14} />
           Timeline
         </button>
-        {canPrintRequestSlip(fullRequest) && (
-          <button
-            type="button"
-            onClick={() => handlePrintBloodRequestForDriver(fullRequest)}
-            style={{
-              ...bottomActionButtonStyle,
-              background: "#fef3c7",
-              color: "#92400e",
-              border: "1px solid #fcd34d",
-            }}
-            title="พิมพ์ใบเบิกเลือด"
-          >
-            <Icon name="print" size={14} />
-            พิมพ์ใบเบิก
-          </button>
-        )}
+        <RowActionMenu items={menuItems} size="sm" />
       </div>
     );
   };
@@ -4920,145 +4939,176 @@ th { background:#f3f4f6; }
                               Timeline
                             </button>
 
-                            {canReorderRequest && (
-                              <button
-                                type="button"
-                                onClick={() => handleReorderRequest(req)}
-                                style={{
-                                  height: "32px",
-                                  padding: "0 10px",
+                            {(() => {
+                              // ช่องการดำเนินการ: ปุ่มหลัก 1 ปุ่ม (ขั้นตอนถัดไป) + Timeline + เมนู ⋯
+                              // ทุกปุ่มเรียกฟังก์ชันเดิม เปลี่ยนเฉพาะตำแหน่งที่วาง
+                              const rowReqId = req.id || req.Id;
+                              const isHubUser = user?.role === "HUB_ADMIN";
+                              const approvedQtyForRow = Number(
+                                req.approvedQuantity || req.ApprovedQuantity || 0,
+                              );
+                              const handleAcknowledge = () => {
+                                apiFetch(
+                                  `${apiBaseUrl}/api/BloodBank/requests/acknowledge/${rowReqId}?userId=${uId}`,
+                                  { method: "PUT" },
+                                )
+                                  .then((res) => {
+                                    if (!res.ok)
+                                      throw new Error("ไม่สามารถรับทราบคำขอได้");
+                                    return res.json().catch(() => ({}));
+                                  })
+                                  .then(() => {
+                                    showToast("📌 บันทึกรับทราบคำขอแล้ว");
+                                    if (soundEnabled)
+                                      playNotificationSound("approved");
+                                    setForceUpdateTick((p) => p + 1);
+                                    if (typeof onRefreshHospitals === "function")
+                                      onRefreshHospitals();
+                                  })
+                                  .catch((err) =>
+                                    showToast(
+                                      err.message || "❌ ไม่สามารถรับทราบคำขอได้",
+                                    ),
+                                  );
+                              };
+
+                              const canEditThisRequest = isPendingState
+                                ? isHubUser ||
+                                  Number(reqHospId || 0) === Number(myHospitalId)
+                                : isHubUser &&
+                                  (reqStatus === "approved" ||
+                                    reqStatus === "outstanding");
+                              const canFixBags =
+                                isHubUser &&
+                                (reqStatus === "approved" ||
+                                  reqStatus === "outstanding") &&
+                                approvedQtyForRow > 0;
+                              const canPrintSlip =
+                                !isHubUser &&
+                                Number(
+                                  req.requestingHospitalId ||
+                                    req.RequestingHospitalId ||
+                                    0,
+                                ) === Number(myHospitalId) &&
+                                (reqStatus === "approved" ||
+                                  reqStatus === "outstanding" ||
+                                  reqStatus === "shipping") &&
+                                approvedQtyForRow > 0;
+                              const canShip =
+                                isHubUser &&
+                                canDispatchShipping(req, reqStatus) &&
+                                !isExpiredForReturn;
+
+                              // ปุ่มขั้นตอนงาน: แสดงเป็นปุ่มแยกเสมอ (แต่ละปุ่มมีขั้นตอนต่างกัน)
+                              // รับทราบ / จ่ายโลหิต / ส่งขนส่ง / Re-order / ปฏิเสธ / ยกเลิกคำขอ / ใบเบิก พขร.
+                              const actionButtons = [];
+                              if (canReorderRequest)
+                                actionButtons.push({
+                                  key: "reorder",
+                                  label: "🔁 Re-order",
                                   background: "#7c3aed",
-                                  color: "#fff",
-                                  border: "none",
-                                  borderRadius: "6px",
-                                  cursor: "pointer",
-                                  fontSize: "11px",
-                                  fontWeight: "bold",
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  whiteSpace: "nowrap",
-                                }}
-                                title="ต่อเวลารับเลือดของใบเดิม (ไม่เกิน 48 ชม. ต่อครั้ง สูงสุด 3 ครั้ง)"
-                              >
-                                🔁 Re-order
-                              </button>
-                            )}
+                                  onClick: () => handleReorderRequest(req),
+                                  title: "ต่อเวลารับเลือดของใบเดิม (ไม่เกิน 48 ชม. ต่อครั้ง สูงสุด 3 ครั้ง)",
+                                });
+                              if (
+                                isHubUser &&
+                                (reqStatus === "submitted" || reqStatus === "pending")
+                              )
+                                actionButtons.push({
+                                  key: "acknowledge",
+                                  label: "รับทราบ",
+                                  background: "#0284c7",
+                                  onClick: handleAcknowledge,
+                                });
+                              if (isHubUser && reqStatus === "acknowledged")
+                                actionButtons.push({
+                                  key: "approve",
+                                  label: "จ่ายโลหิต",
+                                  background: "#10b981",
+                                  onClick: () => openApproveModal(req),
+                                });
+                              if (canShip)
+                                actionButtons.push({
+                                  key: "ship",
+                                  label: "ส่งขนส่ง",
+                                  icon: "deliveryTruck",
+                                  background: "#0284c7",
+                                  onClick: () => handleDispatchShipping(rowReqId),
+                                });
+                              if (canPrintSlip)
+                                actionButtons.push({
+                                  key: "print",
+                                  label: "ใบเบิก พขร.",
+                                  icon: "printer",
+                                  background: "#fef3c7",
+                                  color: "#92400e",
+                                  border: "1px solid #fcd34d",
+                                  onClick: () => handlePrintBloodRequestForDriver(req),
+                                  title: "พิมพ์ใบเบิกเลือดสำหรับ พขร.",
+                                });
+                              if (isHubUser && isPendingState)
+                                actionButtons.push({
+                                  key: "reject",
+                                  label: "ปฏิเสธ",
+                                  background: "#ef4444",
+                                  onClick: () => {
+                                    setSelectedRejectReqId(rowReqId);
+                                    setRejectReasonInput("");
+                                    setIsRejectModalOpen(true);
+                                  },
+                                });
+                              if (!isHubUser && isMyHospital && isPendingState)
+                                actionButtons.push({
+                                  key: "cancel",
+                                  label: "ยกเลิกคำขอ",
+                                  icon: "close",
+                                  background: "#dc2626",
+                                  onClick: () => {
+                                    setSelectedCancelReqId(rowReqId);
+                                    setSelectedCancelReasonOption("");
+                                    setCommunityCancelReasonInput("");
+                                    setIsCommunityCancelModalOpen(true);
+                                  },
+                                });
 
-                            {user?.role === "HUB_ADMIN" && (
-                              <>
-                                {(reqStatus === "submitted" ||
-                                  reqStatus === "pending") && (
-                                  <button
-                                    onClick={() => {
-                                      const reqId = req.id || req.Id;
-                                      apiFetch(
-                                        `${apiBaseUrl}/api/BloodBank/requests/acknowledge/${reqId}?userId=${uId}`,
-                                        { method: "PUT" },
-                                      )
-                                        .then((res) => {
-                                          if (!res.ok)
-                                            throw new Error(
-                                              "ไม่สามารถรับทราบคำขอได้",
-                                            );
-                                          return res.json().catch(() => ({}));
-                                        })
-                                        .then(() => {
-                                          showToast("📌 บันทึกรับทราบคำขอแล้ว");
-                                          if (soundEnabled)
-                                            playNotificationSound("approved");
-                                          setForceUpdateTick((p) => p + 1);
-                                          if (
-                                            typeof onRefreshHospitals ===
-                                            "function"
-                                          )
-                                            onRefreshHospitals();
-                                        })
-                                        .catch((err) =>
-                                          showToast(
-                                            err.message ||
-                                              "❌ ไม่สามารถรับทราบคำขอได้",
-                                          ),
-                                        );
-                                    }}
-                                    style={{
-                                      height: "32px",
-                                      padding: "0 10px",
-                                      background: "#0284c7",
-                                      color: "#fff",
-                                      border: "none",
-                                      borderRadius: "6px",
-                                      cursor: "pointer",
-                                      fontSize: "11px",
-                                      fontWeight: "bold",
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      whiteSpace: "nowrap",
-                                    }}
-                                  >
-                                    รับทราบ
-                                  </button>
-                                )}
+                              const menuItems = [];
+                              if (canEditThisRequest)
+                                menuItems.push({
+                                  key: "edit",
+                                  label: "✏️ แก้ไขใบคำขอ",
+                                  onClick: () => setEditRequestId(rowReqId),
+                                  title: "แก้ไขข้อมูลใบคำขอ (ต้องระบุเหตุผล ระบบบันทึกประวัติการแก้ไข)",
+                                });
+                              if (canFixBags)
+                                menuItems.push({
+                                  key: "bags",
+                                  label: "🩸 แก้ไขถุง",
+                                  onClick: () => setBagCorrectionRequestId(rowReqId),
+                                  title: "แก้ไขถุงที่ยิงผิด (เปลี่ยนถุง / เอาถุงออก) ก่อนส่งขนส่ง",
+                                });
+                              if (isHubUser && isExpiredForReturn)
+                                menuItems.push({
+                                  key: "return-stock",
+                                  label: "♻️ คืนสต๊อก",
+                                  danger: true,
+                                  onClick: () => handleCancelExpiredRequest(req),
+                                  title: "คืนถุงเลือดที่เลยกำหนดรับกลับเข้าคลัง HUB",
+                                });
 
-                                {reqStatus === "acknowledged" && (
-                                  <button
-                                    onClick={() => openApproveModal(req)}
-                                    style={{
-                                      height: "32px",
-                                      padding: "0 10px",
-                                      background: "#10b981",
-                                      color: "#fff",
-                                      border: "none",
-                                      borderRadius: "6px",
-                                      cursor: "pointer",
-                                      fontSize: "11px",
-                                      fontWeight: "bold",
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      whiteSpace: "nowrap",
-                                    }}
-                                  >
-                                    จ่ายโลหิต
-                                  </button>
-                                )}
-
-                                {isExpiredForReturn && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleCancelExpiredRequest(req)
-                                    }
-                                    style={{
-                                      height: "32px",
-                                      padding: "0 10px",
-                                      background: "#dc2626",
-                                      color: "#fff",
-                                      border: "none",
-                                      borderRadius: "6px",
-                                      cursor: "pointer",
-                                      fontSize: "11px",
-                                      fontWeight: "bold",
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      whiteSpace: "nowrap",
-                                    }}
-                                    title="คืนถุงเลือดที่เลยกำหนดรับกลับเข้าคลัง HUB"
-                                  >
-                                    ♻️ คืนสต๊อก
-                                  </button>
-                                )}
-
-                                {canDispatchShipping(req, reqStatus) &&
-                                  !isExpiredForReturn && (
+                              return (
+                                <>
+                                  {actionButtons.map((btn) => (
                                     <button
-                                      onClick={() =>
-                                        handleDispatchShipping(req.id || req.Id)
-                                      }
+                                      key={btn.key}
+                                      type="button"
+                                      onClick={btn.onClick}
+                                      title={btn.title}
                                       style={{
                                         height: "32px",
                                         padding: "0 10px",
-                                        background: "#0284c7",
-                                        color: "#fff",
-                                        border: "none",
+                                        background: btn.background,
+                                        color: btn.color || "#fff",
+                                        border: btn.border || "none",
                                         borderRadius: "6px",
                                         cursor: "pointer",
                                         fontSize: "11px",
@@ -5068,133 +5118,24 @@ th { background:#f3f4f6; }
                                         whiteSpace: "nowrap",
                                       }}
                                     >
-                                      <Icon
-                                        name="deliveryTruck"
-                                        size={15}
-                                        style={{
-                                          display: "inline-block",
-                                          verticalAlign: "middle",
-                                          marginRight: "4px",
-                                        }}
-                                      />
-                                      ส่งขนส่ง
+                                      {btn.icon && (
+                                        <Icon
+                                          name={btn.icon}
+                                          size={15}
+                                          style={{
+                                            display: "inline-block",
+                                            verticalAlign: "middle",
+                                            marginRight: "4px",
+                                          }}
+                                        />
+                                      )}
+                                      {btn.label}
                                     </button>
-                                  )}
-
-                                {isPendingState && (
-                                  <button
-                                    onClick={() => {
-                                      setSelectedRejectReqId(req.id || req.Id);
-                                      setRejectReasonInput("");
-                                      setIsRejectModalOpen(true);
-                                    }}
-                                    style={{
-                                      height: "32px",
-                                      padding: "0 10px",
-                                      background: "#ef4444",
-                                      color: "#fff",
-                                      border: "none",
-                                      borderRadius: "6px",
-                                      cursor: "pointer",
-                                      fontSize: "11px",
-                                      fontWeight: "bold",
-                                      display: "inline-flex",
-                                      alignItems: "center",
-                                      whiteSpace: "nowrap",
-                                    }}
-                                  >
-                                    ปฏิเสธ
-                                  </button>
-                                )}
-                              </>
-                            )}
-
-                            {user?.role !== "HUB_ADMIN" &&
-                              Number(
-                                req.requestingHospitalId ||
-                                  req.RequestingHospitalId ||
-                                  0,
-                              ) === Number(myHospitalId) &&
-                              (reqStatus === "approved" ||
-                                reqStatus === "outstanding" ||
-                                reqStatus === "shipping") &&
-                              Number(
-                                req.approvedQuantity ||
-                                  req.ApprovedQuantity ||
-                                  0,
-                              ) > 0 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handlePrintBloodRequestForDriver(req)
-                                  }
-                                  style={{
-                                    height: "32px",
-                                    padding: "0 10px",
-                                    background: "#fef3c7",
-                                    color: "#92400e",
-                                    border: "1px solid #fcd34d",
-                                    borderRadius: "6px",
-                                    cursor: "pointer",
-                                    fontSize: "11px",
-                                    fontWeight: "bold",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                  title="พิมพ์ใบเบิกเลือดสำหรับ พขร."
-                                >
-                                  <Icon
-                                    name="printer"
-                                    size={15}
-                                    style={{
-                                      display: "inline-block",
-                                      verticalAlign: "middle",
-                                      marginRight: "4px",
-                                    }}
-                                  />
-                                  ใบเบิก พขร.
-                                </button>
-                              )}
-
-                            {user?.role !== "HUB_ADMIN" &&
-                              isMyHospital &&
-                              isPendingState && (
-                                <button
-                                  onClick={() => {
-                                    setSelectedCancelReqId(req.id || req.Id);
-                                    setSelectedCancelReasonOption("");
-                                    setCommunityCancelReasonInput("");
-                                    setIsCommunityCancelModalOpen(true);
-                                  }}
-                                  style={{
-                                    height: "32px",
-                                    padding: "0 10px",
-                                    background: "#dc2626",
-                                    color: "#fff",
-                                    border: "none",
-                                    borderRadius: "6px",
-                                    cursor: "pointer",
-                                    fontSize: "11px",
-                                    fontWeight: "bold",
-                                    display: "inline-flex",
-                                    alignItems: "center",
-                                    gap: "4px",
-                                    whiteSpace: "nowrap",
-                                  }}
-                                >
-                                  <Icon
-                                    name="close"
-                                    size={15}
-                                    style={{
-                                      display: "inline-block",
-                                      verticalAlign: "middle",
-                                      marginRight: "4px",
-                                    }}
-                                  />
-                                  ยกเลิกคำขอ
-                                </button>
-                              )}
+                                  ))}
+                                  <RowActionMenu items={menuItems} />
+                                </>
+                              );
+                            })()}
                           </div>
                         </td>
                       </tr>
@@ -8022,6 +7963,30 @@ th { background:#f3f4f6; }
             />
           );
         })()}
+      {editRequestId !== null && (
+        <RequestEditModal
+          apiBaseUrl={apiBaseUrl}
+          requestId={editRequestId}
+          showToast={showToast}
+          onClose={() => setEditRequestId(null)}
+          onChanged={() => {
+            setForceUpdateTick((p) => p + 1);
+            if (typeof onRefreshHospitals === "function") onRefreshHospitals();
+          }}
+        />
+      )}
+      {bagCorrectionRequestId !== null && (
+        <BagCorrectionModal
+          apiBaseUrl={apiBaseUrl}
+          requestId={bagCorrectionRequestId}
+          showToast={showToast}
+          onClose={() => setBagCorrectionRequestId(null)}
+          onChanged={() => {
+            setForceUpdateTick((p) => p + 1);
+            if (typeof onRefreshHospitals === "function") onRefreshHospitals();
+          }}
+        />
+      )}
     </div>
   );
 }

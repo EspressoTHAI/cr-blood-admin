@@ -1,0 +1,12 @@
+/* เมนู "⋯" ในช่องการดำเนินการ — scope ด้วย .ram-trigger / .ram-menu */
+.ram-trigger { display: inline-flex; align-items: center; justify-content: center; min-width: 32px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; color: #334155; font-size: 16px; font-weight: 700; line-height: 1; letter-spacing: 1px; cursor: pointer; box-shadow: 0 1px 2px rgba(0, 0, 0, .03); }
+.ram-trigger.ram-trigger-md { height: 32px; }
+.ram-trigger.ram-trigger-sm { height: 30px; min-width: 30px; }
+.ram-trigger:hover, .ram-trigger.ram-trigger-open { border-color: #94a3b8; background: #f1f5f9; }
+.ram-trigger:focus-visible { outline: 2px solid #2563eb; outline-offset: 1px; }
+.ram-menu { position: fixed; z-index: 2500; display: grid; padding: 6px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; box-shadow: 0 12px 30px rgba(15, 23, 42, .18); box-sizing: border-box; }
+.ram-menu .ram-item { display: flex; align-items: center; gap: 6px; width: 100%; min-height: 34px; padding: 6px 10px; border: none; border-radius: 6px; background: transparent; color: #1e293b; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.ram-menu .ram-item:hover, .ram-menu .ram-item:focus-visible { background: #f1f5f9; outline: none; }
+.ram-menu .ram-item-danger { color: #b91c1c; }
+.ram-menu .ram-item-danger:hover, .ram-menu .ram-item-danger:focus-visible { background: #fef2f2; }
+.ram-menu .ram-divider { height: 1px; margin: 4px 2px; background: #e2e8f0; }

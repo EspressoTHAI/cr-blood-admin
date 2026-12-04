@@ -1,0 +1,32 @@
+/* หน้าต่างแก้ไขถุงเลือดหลังอนุมัติจ่าย — scope ทั้งหมดด้วย .bcm-overlay / .bcm-root */
+.bcm-overlay { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, .45); }
+.bcm-overlay .bcm-root { display: grid; gap: 12px; width: min(860px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 20px; border-radius: 14px; background: #fff; color: #1e293b; box-shadow: 0 20px 50px rgba(15, 23, 42, .25); }
+.bcm-overlay .bcm-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.bcm-overlay .bcm-header h3 { margin: 0; font-size: 17px; }
+.bcm-overlay .bcm-header p { margin: 4px 0 0; color: #64748b; font-size: 12px; }
+.bcm-overlay .bcm-close { border: none; background: transparent; color: #64748b; font-size: 18px; cursor: pointer; }
+.bcm-overlay .bcm-note { padding: 9px 12px; border-left: 3px solid #5b7190; border-radius: 6px; background: #f4f7fa; color: #334155; font-size: 12px; line-height: 1.5; }
+.bcm-overlay .bcm-reason { display: grid; gap: 5px; color: #475569; font-size: 12px; font-weight: 600; }
+.bcm-overlay .bcm-reason b { color: #dc2626; }
+.bcm-overlay .bcm-reason textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; font-size: 13px; font-weight: 400; resize: vertical; }
+.bcm-overlay .bcm-error { padding: 10px 12px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+.bcm-overlay .bcm-empty { padding: 24px; color: #64748b; text-align: center; font-size: 13px; }
+.bcm-overlay .bcm-table-scroll { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; }
+.bcm-overlay .bcm-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 12px; }
+.bcm-overlay .bcm-table th, .bcm-overlay .bcm-table td { padding: 8px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: middle; }
+.bcm-overlay .bcm-table thead th { background: #f5f8fc; color: #475569; font-weight: 700; white-space: nowrap; }
+.bcm-overlay .bcm-mono { font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.bcm-overlay .bcm-muted { color: #94a3b8; }
+.bcm-overlay .bcm-tag { display: inline-block; padding: 2px 8px; border: 1px solid #d3dbe4; border-radius: 99px; background: #f1f5f9; color: #334155; font-size: 11px; font-weight: 600; white-space: nowrap; }
+.bcm-overlay .bcm-tag-approved { border-color: #a9dcc2; background: #e6f6ee; color: #1d6b47; }
+.bcm-overlay .bcm-tag-transit { border-color: #b7d0ee; background: #ebf3fd; color: #24518a; }
+.bcm-overlay .bcm-tag-done { border-color: #cbd5e1; background: #f8fafc; color: #475569; }
+.bcm-overlay .bcm-actions, .bcm-overlay .bcm-replace { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.bcm-overlay .bcm-replace input { width: 160px; min-height: 30px; padding: 4px 8px; border: 1px solid #94a3b8; border-radius: 6px; font: inherit; font-size: 12px; }
+.bcm-overlay button.bcm-primary, .bcm-overlay button.bcm-secondary, .bcm-overlay button.bcm-danger, .bcm-overlay button.bcm-warning { min-height: 30px; padding: 0 10px; border-radius: 6px; font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap; }
+.bcm-overlay button.bcm-primary { border: 1px solid #1d4ed8; background: #1d4ed8; color: #fff; }
+.bcm-overlay button.bcm-secondary { border: 1px solid #cbd5e1; background: #fff; color: #334155; }
+.bcm-overlay button.bcm-danger { border: 1px solid #dc2626; background: #fff; color: #dc2626; }
+.bcm-overlay button.bcm-warning { border: 1px solid #d97706; background: #fffbeb; color: #92400e; }
+.bcm-overlay button:disabled { opacity: .5; cursor: not-allowed; }
+.bcm-overlay .bcm-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
