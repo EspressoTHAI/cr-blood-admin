@@ -927,6 +927,7 @@ namespace CrBloodBank.Api.Controllers
                         BloodUnitId = unit.Id,
                         BagNumber = unit.BagNumber,
                         LocationId = unit.HospitalId,
+                        UserId = CurrentUserId,
                         ActionType = "Receive",
                         OldStatus = "InTransit",
                         NewStatus = "Available",
@@ -954,6 +955,218 @@ namespace CrBloodBank.Api.Controllers
                 await transaction.RollbackAsync();
                 string detailError = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
                 return StatusCode(500, new { message = $"เกิดข้อผิดพลาด: {ex.Message}", detail = detailError });
+            }
+        }
+
+        // ============================================================
+        // แก้ไขข้อมูลถุงที่สแกนรับเข้าคลังผิด (เลขถุง / ผลิตภัณฑ์ / หมู่เลือด / แหล่งที่มา / วันหมดอายุ)
+        // - แก้ได้: รพ.เจ้าของคลัง หรือ HUB, ถุงสถานะ Available, ไม่ผูกใบคำขอ, ไม่เคยส่งขนส่ง/ใช้
+        // - เปลี่ยนผลิตภัณฑ์/หมู่เลือด/แหล่งที่มา → ย้ายยอดคลัง (เดิม −1 / ใหม่ +1) ใน transaction เดียว
+        //   และบันทึก hospital_stock_movements (CORRECTION_OUT / CORRECTION_IN)
+        // - บันทึก bloodunithistories ActionType = "IntakeCorrection" (ค่าเดิม/ค่าใหม่ + เหตุผล + ผู้แก้)
+        // ============================================================
+        private static readonly string[] IntakeCorrectionBloodTypes = { "O", "A", "B", "AB" };
+        private static readonly string[] HubAllocationActionTypes = { "ApproveAllocation", "ApproveOutstandingAllocation" };
+
+        // ถุงที่ HUB เคยจัดสรรในใบคำขอ แต่ปัจจุบันอยู่ที่คลังปลายทาง (รวมถุงที่ระบบตรวจ Pickup Deadline รุ่นเก่าปลดออกจากใบ)
+        // แก้ข้อมูลรับเข้าที่ปลายทางไม่ได้ — ถุงที่กลับมาอยู่คลัง HUB แล้วยังแก้ได้
+        [HttpGet("inventory/units/hub-allocated")]
+        public async Task<IActionResult> GetHubAllocatedUnitIds([FromQuery] int hospitalId)
+        {
+            if (hospitalId <= 0)
+                return BadRequest(new { success = false, message = "กรุณาระบุ Hospital ID" });
+            if (!CanAccessHospital(hospitalId))
+                return ForbiddenScope();
+            if (hospitalId == HubStockHospitalId)
+                return Ok(new { success = true, unitIds = Array.Empty<int>() });
+
+            var unitIds = await (
+                from unit in _context.BloodUnits.AsNoTracking()
+                where unit.HospitalId == hospitalId && unit.Status == "Available"
+                where _context.BloodUnitHistories.Any(h => h.BloodUnitId == unit.Id && HubAllocationActionTypes.Contains(h.ActionType))
+                select unit.Id).ToListAsync();
+
+            return Ok(new { success = true, unitIds });
+        }
+
+        [HttpPut("inventory/units/{id:int}/correct")]
+        [Authorize(Roles = "HUB_ADMIN,NODE_ADMIN,COMMUNITY_ADMIN")]
+        public async Task<IActionResult> CorrectIntakeUnit(int id, [FromBody] IntakeCorrectionDto? dto)
+        {
+            if (dto == null)
+                return BadRequest(new { success = false, message = "ข้อมูลไม่ถูกต้อง" });
+            if (!CurrentUserId.HasValue)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งานจาก Token" });
+
+            var reason = NormalizeCorrectionReason(dto.Reason);
+            if (reason == null)
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลการแก้ไข" });
+
+            var unit = await _context.BloodUnits.AsNoTracking().FirstOrDefaultAsync(u => u.Id == id);
+            if (unit == null)
+                return NotFound(new { success = false, message = "ไม่พบถุงเลือด" });
+            if (!CanAccessHospital(unit.HospitalId))
+                return ForbiddenScope();
+            if (!string.Equals(unit.Status, "Available", StringComparison.OrdinalIgnoreCase))
+                return BadRequest(new { success = false, message = $"แก้ไขได้เฉพาะถุงที่อยู่ในคลัง (Available) — ถุงนี้สถานะ {unit.Status}" });
+            if (unit.BloodRequestId.HasValue && unit.BloodRequestId.Value > 0)
+                return BadRequest(new { success = false, message = $"ถุงนี้รับเข้าจากใบจ่าย #{unit.BloodRequestId.Value} ของโรงพยาบาลศูนย์ แก้ไขที่คลังปลายทางไม่ได้ กรุณาติดต่อโรงพยาบาลศูนย์" });
+
+            bool everShippedOrUsed = await _context.BloodUnitHistories.AsNoTracking()
+                .AnyAsync(h => h.BloodUnitId == id && (h.ActionType == "Shipping" || h.ActionType == "Transfuse"));
+            if (everShippedOrUsed)
+                return BadRequest(new { success = false, message = "ถุงนี้เคยถูกส่งขนส่งหรือบันทึกใช้แล้ว จึงแก้ไขข้อมูลรับเข้าไม่ได้" });
+
+            if (unit.HospitalId != HubStockHospitalId &&
+                await _context.BloodUnitHistories.AsNoTracking()
+                    .AnyAsync(h => h.BloodUnitId == id && HubAllocationActionTypes.Contains(h.ActionType)))
+                return BadRequest(new { success = false, message = "ถุงนี้เป็นถุงที่โรงพยาบาลศูนย์จ่ายมาในใบคำขอ แก้ไขที่คลังปลายทางไม่ได้ กรุณาติดต่อโรงพยาบาลศูนย์" });
+
+            // ---------- ค่าใหม่ ----------
+            var newBag = (dto.BagNumber ?? string.Empty).Trim().ToUpperInvariant();
+            var newProduct = (dto.ProductCode ?? string.Empty).Trim().ToUpperInvariant();
+            var newType = (dto.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+            var newSource = (dto.Source ?? string.Empty).Trim().ToUpperInvariant();
+            if (string.IsNullOrEmpty(newBag) || newBag.Length > 100)
+                return BadRequest(new { success = false, message = "หมายเลขถุงเลือดไม่ถูกต้อง" });
+            if (!IntakeCorrectionBloodTypes.Contains(newType))
+                return BadRequest(new { success = false, message = "หมู่เลือดไม่ถูกต้อง" });
+            if (string.IsNullOrEmpty(newSource) || newSource.Length > 20)
+                return BadRequest(new { success = false, message = "แหล่งที่มาไม่ถูกต้อง" });
+            if (!dto.ExpiryDate.HasValue || dto.ExpiryDate.Value.Year < 2000)
+                return BadRequest(new { success = false, message = "กรุณาระบุวันหมดอายุ" });
+            var newExpiry = dto.ExpiryDate.Value.Date;
+
+            var oldBag = (unit.BagNumber ?? string.Empty).Trim().ToUpperInvariant();
+            var oldProduct = (unit.ProductCode ?? "PRC").Trim().ToUpperInvariant();
+            var oldType = (unit.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+            var oldSource = NormalizeStockSource(unit.Source);
+            var oldExpiry = unit.ExpiryDate.Date;
+
+            var changes = new List<object>();
+            var changedLabels = new List<string>();
+            void Track(string field, string label, object? before, object? after)
+            {
+                if (Equals(before, after)) return;
+                changes.Add(new { field, label, oldValue = before, newValue = after });
+                changedLabels.Add(label);
+            }
+            Track("bagNumber", "หมายเลขถุง", oldBag, newBag);
+            Track("productCode", "ผลิตภัณฑ์", oldProduct, newProduct);
+            Track("bloodType", "หมู่เลือด", oldType, newType);
+            Track("source", "แหล่งที่มา", oldSource, newSource);
+            Track("expiryDate", "วันหมดอายุ",
+                oldExpiry.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                newExpiry.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture));
+            if (changes.Count == 0)
+                return BadRequest(new { success = false, message = "ไม่มีข้อมูลที่เปลี่ยนแปลง" });
+
+            if (newProduct != oldProduct && !await _context.BloodProducts.AnyAsync(p => p.ProductCode == newProduct))
+                return BadRequest(new { success = false, message = $"ไม่พบผลิตภัณฑ์ {newProduct} ในระบบ" });
+
+            if (newSource != oldSource)
+            {
+                bool sourceOk;
+                try
+                {
+                    sourceOk = await _context.BloodSources.AnyAsync(s => s.Code == newSource);
+                }
+                catch (Exception ex)
+                {
+                    // ยังไม่ติดตั้งตาราง blood_sources → ใช้ค่า fallback
+                    _logger.LogWarning(ex, "Intake correction: อ่าน blood_sources ไม่สำเร็จ ใช้ค่า fallback CENTER / RED_CROSS");
+                    sourceOk = newSource is "CENTER" or "RED_CROSS";
+                }
+                if (!sourceOk)
+                    return BadRequest(new { success = false, message = $"ไม่พบแหล่งที่มา {newSource} ในทะเบียน" });
+            }
+
+            if (newBag != oldBag && await _context.BloodUnits.AnyAsync(u => u.Id != id && u.BagNumber.ToUpper() == newBag))
+                return BadRequest(new { success = false, message = $"หมายเลขถุง {newBag} มีอยู่ในระบบแล้ว" });
+
+            bool stockKeyChanged = newProduct != oldProduct || newType != oldType || newSource != oldSource;
+            var stockBefore = stockKeyChanged ? await TryReadStockQuantitiesAsync(new[] { unit.HospitalId }) : null;
+            var movements = new List<HospitalStockMovement>();
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                // อัปเดตแบบมีเงื่อนไข: ถ้าถุงถูกจ่าย/ใช้/แก้ไประหว่างนี้ จะไม่มีแถวถูกแก้
+                var affected = await _context.BloodUnits
+                    .Where(u => u.Id == id && u.Status == "Available" && u.HospitalId == unit.HospitalId &&
+                                u.BloodRequestId == null && u.BagNumber == unit.BagNumber)
+                    .ExecuteUpdateAsync(setters => setters
+                        .SetProperty(u => u.BagNumber, newBag)
+                        .SetProperty(u => u.ProductCode, newProduct)
+                        .SetProperty(u => u.BloodType, newType)
+                        .SetProperty(u => u.Source, newSource)
+                        .SetProperty(u => u.ExpiryDate, newExpiry));
+                if (affected == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return Conflict(new { success = false, message = "ข้อมูลถุงเปลี่ยนไประหว่างแก้ไข กรุณาโหลดรายการใหม่แล้วลองอีกครั้ง" });
+                }
+
+                if (stockKeyChanged)
+                {
+                    await _context.Database.ExecuteSqlRawAsync(@"
+                        UPDATE hospital_blood_stocks
+                        SET quantity = GREATEST(0, quantity - 1), last_updated = CURRENT_TIMESTAMP
+                        WHERE hospital_id = {0} AND product_type = {1} AND blood_group = {2} AND source = {3} AND quantity > 0;",
+                        unit.HospitalId, oldProduct, oldType, oldSource);
+                    await _context.Database.ExecuteSqlRawAsync(@"
+                        INSERT INTO hospital_blood_stocks (hospital_id, product_type, blood_group, source, quantity, last_updated)
+                        VALUES ({0}, {1}, {2}, {3}, 1, CURRENT_TIMESTAMP)
+                        ON DUPLICATE KEY UPDATE quantity = quantity + 1, last_updated = CURRENT_TIMESTAMP;",
+                        unit.HospitalId, newProduct, newType, newSource);
+
+                    if (stockBefore != null)
+                    {
+                        var oldKey = StockKey(unit.HospitalId, oldProduct, oldType, oldSource);
+                        var newKey = StockKey(unit.HospitalId, newProduct, newType, newSource);
+                        var oldBefore = stockBefore.TryGetValue(oldKey, out var q1) ? q1 : 0;
+                        var oldAfter = Math.Max(0, oldBefore - 1);
+                        if (oldAfter != oldBefore)
+                            movements.Add(NewStockMovement(unit.HospitalId, oldProduct, oldType, oldSource, oldBefore, oldAfter, "CORRECTION_OUT"));
+                        var newBefore = stockBefore.TryGetValue(newKey, out var q2) ? q2 : 0;
+                        movements.Add(NewStockMovement(unit.HospitalId, newProduct, newType, newSource, newBefore, newBefore + 1, "CORRECTION_IN"));
+                    }
+                }
+
+                _context.BloodUnitHistories.Add(new BloodUnitHistory
+                {
+                    BloodUnitId = id,
+                    BagNumber = newBag,
+                    LocationId = unit.HospitalId,
+                    UserId = CurrentUserId,
+                    ActionType = "IntakeCorrection",
+                    OldStatus = unit.Status,
+                    NewStatus = unit.Status,
+                    Remarks = JsonSerializer.Serialize(new
+                    {
+                        schemaVersion = 1,
+                        reason,
+                        changes
+                    }, CorrectionLogJsonOptions)
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                await TryLogStockMovementsAsync(movements);
+
+                var labels = string.Join(", ", changedLabels);
+                return Ok(new
+                {
+                    success = true,
+                    bagNumber = newBag,
+                    stockMoved = stockKeyChanged,
+                    message = $"✅ แก้ไขข้อมูลถุง {newBag} แล้ว ({labels})" + (stockKeyChanged ? " และย้ายยอดคลังให้แล้ว" : string.Empty)
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการแก้ไขข้อมูลถุง", error = ex.Message });
             }
         }
 
@@ -6221,6 +6434,16 @@ namespace CrBloodBank.Api.Controllers
             public string? Reason { get; set; }
             // สถานะที่หน้าบ้านเห็นตอนเปิดฟอร์ม — ถ้าเปลี่ยนไประหว่างแก้ไขจะปฏิเสธ
             public string? ExpectedStatus { get; set; }
+        }
+
+        public class IntakeCorrectionDto
+        {
+            public string? BagNumber { get; set; }
+            public string? ProductCode { get; set; }
+            public string? BloodType { get; set; }
+            public string? Source { get; set; }
+            public DateTime? ExpiryDate { get; set; }
+            public string? Reason { get; set; }
         }
 
         public class RequestEditDonorDto

@@ -17,6 +17,7 @@ import {
 } from "../api/bloodProductsApi";
 import Icon from "../components/Icon";
 import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
+import IntakeCorrectionModal from "../components/IntakeCorrectionModal";
 
 function Inventory({
   barcodeQuery,
@@ -65,6 +66,10 @@ function Inventory({
   });
   const [isSubmittingScan, setIsSubmittingScan] = useState(false);
   const [scannedUnitsList, setScannedUnitsList] = useState([]);
+  // ถุงที่กำลังแก้ไขข้อมูลรับเข้า (หน้าต่างแก้ไข)
+  const [correctingUnit, setCorrectingUnit] = useState(null);
+  // id ถุงที่ HUB เคยจัดสรรในใบคำขอ แต่อยู่ในคลังนี้ → แก้ข้อมูลรับเข้าไม่ได้
+  const [hubAllocatedUnitIds, setHubAllocatedUnitIds] = useState(() => new Set());
   // รายการที่สแกนค้างไว้ก่อนยืนยันบันทึกเข้าคลังเป็นชุด
   const [pendingScannedBags, setPendingScannedBags] = useState([]);
   const scanBarcodeInputRef = useRef(null);
@@ -364,6 +369,19 @@ function Inventory({
         setScannedUnitsList(myUnits);
       })
       .catch((err) => console.error("Error fetching inventory units:", err));
+
+    if (currentHospitalId) {
+      apiFetch(
+        `${apiBaseUrl}/api/BloodBank/inventory/units/hub-allocated?hospitalId=${currentHospitalId}`,
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          // ถ้าหลังบ้านยังไม่มี API นี้ ปล่อยว่างไว้ — หลังบ้านจะตรวจซ้ำตอนบันทึกอยู่แล้ว
+          const ids = Array.isArray(data?.unitIds) ? data.unitIds : [];
+          setHubAllocatedUnitIds(new Set(ids.map(Number)));
+        })
+        .catch(() => setHubAllocatedUnitIds(new Set()));
+    }
   };
 
   const fetchTransfusionLogs = () => {
@@ -1667,10 +1685,13 @@ function Inventory({
                         <th style={{ padding: "6px" }}>หมู่เลือด</th>
                         <th style={{ padding: "6px" }}>แหล่งที่มา</th>
                         <th style={{ padding: "6px" }}>หมดอายุ</th>
+                        <th style={{ padding: "6px", textAlign: "center" }}>จัดการ</th>
                       </tr>
                     </thead>
                     <tbody>
                       {scannedUnitsList.map((unit, idx) => {
+                        const linkedRequestId = unit.bloodRequestId ?? unit.BloodRequestId;
+                        const isFromHub = hubAllocatedUnitIds.has(Number(unit.id ?? unit.Id));
                         const rawSource = String(
                           unit.source || unit.Source || "CENTER",
                         ).toUpperCase();
@@ -1715,12 +1736,69 @@ function Inventory({
                                   ).toLocaleDateString("th-TH")
                                 : "-"}
                             </td>
+                            <td style={{ padding: "6px", textAlign: "center" }}>
+                              {linkedRequestId ? (
+                                <span
+                                  style={{ color: "#94a3b8", fontSize: "11px" }}
+                                  title={`รับเข้าจากใบจ่าย #${linkedRequestId} — แก้ไขผ่านโรงพยาบาลศูนย์`}
+                                >
+                                  ใบจ่าย #{linkedRequestId}
+                                </span>
+                              ) : isFromHub ? (
+                                <span
+                                  style={{ color: "#94a3b8", fontSize: "11px" }}
+                                  title="ถุงที่โรงพยาบาลศูนย์จ่ายมาในใบคำขอ — แก้ไขผ่านโรงพยาบาลศูนย์"
+                                >
+                                  ถุงจาก รพ.ศูนย์
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setCorrectingUnit(unit)}
+                                  style={{
+                                    height: "26px",
+                                    padding: "0 8px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "6px",
+                                    background: "#fff",
+                                    color: "#1d4ed8",
+                                    fontSize: "11px",
+                                    fontWeight: "bold",
+                                    cursor: "pointer",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                  title="แก้ไขข้อมูลถุงที่สแกนรับเข้าผิด (ต้องระบุเหตุผล)"
+                                >
+                                  ✏️ แก้ไข
+                                </button>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
                     </tbody>
                   </table>
                 </div>
+              )}
+              {correctingUnit && (
+                <IntakeCorrectionModal
+                  apiBaseUrl={apiBaseUrl}
+                  unit={correctingUnit}
+                  productOptions={bloodProducts.map((p) => ({
+                    value: String(p.productCode || "").toUpperCase(),
+                    label: getBloodProductLabel(p),
+                  }))}
+                  sourceOptions={hospitalSources.map((src) => ({
+                    value: String(src.code || "").toUpperCase(),
+                    label: `${sourceLabel(src.code)} (${src.code})`,
+                  }))}
+                  showToast={showToast}
+                  onClose={() => setCorrectingUnit(null)}
+                  onChanged={() => {
+                    fetchAllBloodUnits();
+                    if (onActionRefresh) onActionRefresh();
+                  }}
+                />
               )}
             </div>
               </>
