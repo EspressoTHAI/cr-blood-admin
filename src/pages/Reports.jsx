@@ -12,6 +12,7 @@ import RationalUseReport from "../components/RationalUseReport";
 import RelativeDonorReport from "../components/RelativeDonorReport";
 import IssuedUnusedReport from "../components/IssuedUnusedReport";
 import BloodSourceReport from "../components/BloodSourceReport";
+import ReorderReport from "../components/ReorderReport";
 
 function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
   const [activeReport, setActiveReport] = useState("overview");
@@ -117,6 +118,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
       icon: "globe",
       title: "แหล่งที่มาของโลหิตจังหวัด",
       description: "การรับเลือดเข้าคลังแยกตามแหล่ง (รพ.ศูนย์ กาชาด และแหล่งอื่น) ทั้งรายถุงและไม่มีเลขถุง ราย รพ.",
+    },
+    {
+      id: "reorders",
+      icon: "alarmClock",
+      title: "รายงาน Re-order ต่อเวลารับเลือด",
+      description: "การต่อเวลารับเลือดของใบที่เลยกำหนดรับ แยกราย รพ. ผู้กด ระยะห่างจากกำหนดรับครั้งแรก และผลหลัง Re-order",
     },
   ];
 
@@ -249,6 +256,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
           />
         ) : activeReport === "blood-sources" ? (
           <BloodSourceReport
+            apiBaseUrl={apiBaseUrl}
+            currentUser={currentUser}
+            hospitals={reportHospitals}
+          />
+        ) : activeReport === "reorders" ? (
+          <ReorderReport
             apiBaseUrl={apiBaseUrl}
             currentUser={currentUser}
             hospitals={reportHospitals}

@@ -1179,6 +1179,64 @@ function Dashboard({
     }
   };
 
+  // Re-order: ต่อเวลารับเลือดของใบที่เลย Pickup Deadline (ใบเดิม) — HUB_ADMIN หรือ รพ.เจ้าของใบ
+  // ต่อได้ครั้งละไม่เกิน 48 ชม. และไม่เกิน 3 ครั้งต่อใบ (หลังบ้านตรวจซ้ำทุกเงื่อนไข)
+  const handleReorderRequest = async (request) => {
+    const requestId = request?.id || request?.Id;
+    const rawStatus = request?.status || request?.Status;
+    const deadline =
+      request?.pickupDeadline ||
+      request?.PickupDeadline ||
+      request?.pickup_deadline;
+    if (
+      !requestId ||
+      getEffectiveRequestStatus(rawStatus, deadline) !== "expired"
+    ) {
+      showToast("⚠️ Re-order ได้เฉพาะใบที่เลยกำหนดรับเลือดและยังไม่เริ่มขนส่ง");
+      return;
+    }
+    const hoursInput = window.prompt(
+      `Re-order ใบคำขอ #${requestId}\n\nต้องการต่อเวลารับเลือดกี่ชั่วโมง? (1–48)\nRe-order ได้ไม่เกิน 3 ครั้งต่อใบ`,
+      "48",
+    );
+    if (hoursInput === null) return;
+    const extendHours = Number(String(hoursInput).trim());
+    if (!Number.isInteger(extendHours) || extendHours < 1 || extendHours > 48) {
+      showToast("⚠️ กรุณาระบุจำนวนชั่วโมงเป็นจำนวนเต็ม 1–48");
+      return;
+    }
+    if (
+      !window.confirm(
+        `ยืนยัน Re-order ใบคำขอ #${requestId}\nต่อเวลารับเลือดอีก ${extendHours} ชั่วโมง โดยใช้ถุงเลือดชุดเดิม?`,
+      )
+    )
+      return;
+    try {
+      const res = await apiFetch(
+        `${apiBaseUrl}/api/BloodBank/requests/reorder/${requestId}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ExtendHours: extendHours }),
+        },
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.message || "ไม่สามารถ Re-order ได้");
+      showToast(
+        `${data.message || "🔁 Re-order สำเร็จ"}${
+          typeof data.remainingReorders === "number"
+            ? ` (เหลือ ${data.remainingReorders} ครั้ง)`
+            : ""
+        }`,
+      );
+      setForceUpdateTick((p) => p + 1);
+      if (typeof onRefreshHospitals === "function") onRefreshHospitals();
+    } catch (err) {
+      console.error("Reorder blood request error:", err);
+      showToast(`❌ ${err.message || "ไม่สามารถ Re-order ได้"}`);
+    }
+  };
+
   const handleDispatchShipping = (requestId) => {
     apiFetch(`${apiBaseUrl}/api/BloodBank/requests/shipping/${requestId}`, {
       method: "PUT",
@@ -4246,6 +4304,14 @@ th { background:#f3f4f6; }
                         reqStatus,
                         reqPickupDeadline,
                       ) === "expired";
+                    // Re-order: HUB_ADMIN หรือเจ้าหน้าที่ รพ.เจ้าของใบ เมื่อใบเลยกำหนดรับ
+                    const canReorderRequest =
+                      getEffectiveRequestStatus(
+                        reqStatus,
+                        reqPickupDeadline,
+                      ) === "expired" &&
+                      (user?.role === "HUB_ADMIN" ||
+                        Number(reqHospId || 0) === Number(myHospitalId));
                     const reqDonors = req.donors || req.Donors || [];
                     const isPendingState =
                       reqStatus === "pending" ||
@@ -4726,6 +4792,30 @@ th { background:#f3f4f6; }
                               />
                               Timeline
                             </button>
+
+                            {canReorderRequest && (
+                              <button
+                                type="button"
+                                onClick={() => handleReorderRequest(req)}
+                                style={{
+                                  height: "32px",
+                                  padding: "0 10px",
+                                  background: "#7c3aed",
+                                  color: "#fff",
+                                  border: "none",
+                                  borderRadius: "6px",
+                                  cursor: "pointer",
+                                  fontSize: "11px",
+                                  fontWeight: "bold",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  whiteSpace: "nowrap",
+                                }}
+                                title="ต่อเวลารับเลือดของใบเดิม (ไม่เกิน 48 ชม. ต่อครั้ง สูงสุด 3 ครั้ง)"
+                              >
+                                🔁 Re-order
+                              </button>
+                            )}
 
                             {user?.role === "HUB_ADMIN" && (
                               <>

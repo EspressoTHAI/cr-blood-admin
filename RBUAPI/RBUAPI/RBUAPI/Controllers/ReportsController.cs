@@ -2670,6 +2670,299 @@ namespace CrBloodBank.Api.Controllers
             });
         }
 
+        // ============================================================
+        // รายงาน Re-order ต่อเวลารับเลือด (read-only)
+        // แหล่งข้อมูล: blood_request_logs (action = "Reorder") ที่บันทึกจาก PUT api/BloodBank/requests/reorder/{id}
+        // reason เป็น JSON (schemaVersion 1) — ดู BuildReorderLogReason ใน BloodBankController
+        // ============================================================
+        private const string ReorderAction = "Reorder";
+        private const string ReorderDateFormat = "yyyy-MM-dd HH:mm:ss";
+        private const int ReorderMaxPerRequest = 3;
+
+        [HttpGet("reorders")]
+        public async Task<IActionResult> GetReorderReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var safeLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var now = DateTime.Now;
+
+            // query เดียว: log Re-order + ข้อมูลใบคำขอ (ไม่ดึงชื่อผู้ป่วย / HN / การวินิจฉัย)
+            var query =
+                from log in _context.BloodRequestLogs.AsNoTracking()
+                join request in _context.BloodRequests.AsNoTracking() on log.RequestId equals request.Id
+                where log.Action == ReorderAction
+                select new
+                {
+                    log.Id,
+                    log.RequestId,
+                    log.HospitalId,
+                    log.Reason,
+                    log.CreatedAt,
+                    request.RequestingHospitalId,
+                    request.productCode,
+                    request.BloodType,
+                    request.Amount,
+                    request.ApprovedQuantity,
+                    request.Status,
+                    request.PickupDeadline
+                };
+            if (scopedHospitalId.HasValue)
+                query = query.Where(row => row.RequestingHospitalId == scopedHospitalId.Value);
+            if (startDate.HasValue)
+            {
+                var start = startDate.Value.Date;
+                query = query.Where(row => row.CreatedAt >= start);
+            }
+            if (endDate.HasValue)
+            {
+                var endExclusive = endDate.Value.Date.AddDays(1);
+                query = query.Where(row => row.CreatedAt < endExclusive);
+            }
+
+            var rawRows = await query
+                .OrderByDescending(row => row.CreatedAt)
+                .ThenByDescending(row => row.Id)
+                .ToListAsync(cancellationToken);
+
+            var hospitalIds = rawRows.Select(row => row.RequestingHospitalId)
+                .Concat(rawRows.Select(row => row.HospitalId))
+                .Distinct()
+                .ToList();
+            var hospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(hospital => hospitalIds.Contains(hospital.id))
+                .Select(hospital => new { hospital.id, hospital.name, hospital.type })
+                .ToDictionaryAsync(hospital => hospital.id, cancellationToken);
+            string HospitalName(int id) => hospitalNames.TryGetValue(id, out var h) ? h.name : $"รพ. #{id}";
+            bool IsHubHospital(int id) => hospitalNames.TryGetValue(id, out var h)
+                && string.Equals(h.type, "HUB", StringComparison.OrdinalIgnoreCase);
+
+            static string ClassifyOutcome(string? status, DateTime? pickupDeadline, DateTime now)
+            {
+                var value = (status ?? string.Empty).Trim().ToUpperInvariant();
+                if (value is "SHIPPING" or "RECEIVED" or "COMPLETED") return "pickedUp";
+                if (value is "CANCELLED") return "cancelled";
+                if (value is "APPROVED")
+                    return pickupDeadline.HasValue && pickupDeadline.Value <= now ? "expiredAgain" : "waiting";
+                return "other";
+            }
+
+            var rows = rawRows.Select(row =>
+            {
+                var parsed = ParseReorderReason(row.Reason);
+                return new
+                {
+                    logId = row.Id,
+                    requestId = row.RequestId,
+                    requestingHospitalId = row.RequestingHospitalId,
+                    requestingHospitalName = HospitalName(row.RequestingHospitalId),
+                    actorHospitalId = row.HospitalId,
+                    actorHospitalName = HospitalName(row.HospitalId),
+                    actorIsHub = IsHubHospital(row.HospitalId),
+                    actorRole = parsed?.ActorRole,
+                    reorderedAt = row.CreatedAt,
+                    reorderNo = parsed?.ReorderNo,
+                    extendHours = parsed?.ExtendHours,
+                    originalDeadline = parsed?.OriginalDeadline,
+                    previousDeadline = parsed?.PreviousDeadline,
+                    newDeadline = parsed?.NewDeadline,
+                    gapFromOriginalMinutes = parsed?.GapFromOriginalMinutes,
+                    gapFromPreviousMinutes = parsed?.GapFromPreviousMinutes,
+                    isParsed = parsed != null,
+                    productCode = row.productCode,
+                    bloodType = row.BloodType,
+                    amount = row.Amount,
+                    approvedQuantity = row.ApprovedQuantity,
+                    currentStatus = row.Status,
+                    outcome = ClassifyOutcome(row.Status, row.PickupDeadline, now)
+                };
+            }).ToList();
+
+            static double? AverageOrNull(IEnumerable<int> values)
+            {
+                var list = values.ToList();
+                return list.Count == 0 ? null : Math.Round(list.Average(), 1);
+            }
+
+            var gaps = rows.Where(row => row.gapFromOriginalMinutes.HasValue)
+                .Select(row => row.gapFromOriginalMinutes!.Value)
+                .ToList();
+
+            // ผลลัพธ์นับต่อใบคำขอ (ใบเดียวอาจ Re-order หลายครั้ง)
+            var requestRows = rows
+                .GroupBy(row => row.requestId)
+                .Select(group => new
+                {
+                    requestId = group.Key,
+                    requestingHospitalId = group.First().requestingHospitalId,
+                    reorderCount = group.Count(),
+                    outcome = group.First().outcome
+                })
+                .ToList();
+            var outcomeKeys = new[] { "pickedUp", "waiting", "expiredAgain", "cancelled", "other" };
+            var byOutcome = outcomeKeys
+                .Select(key => new { outcome = key, requests = requestRows.Count(row => row.outcome == key) })
+                .ToList();
+
+            var gapBuckets = new[]
+            {
+                new { key = "le6", label = "ไม่เกิน 6 ชม.", min = int.MinValue, max = 6 * 60 },
+                new { key = "6to24", label = "มากกว่า 6–24 ชม.", min = 6 * 60, max = 24 * 60 },
+                new { key = "24to48", label = "มากกว่า 24–48 ชม.", min = 24 * 60, max = 48 * 60 },
+                new { key = "gt48", label = "มากกว่า 48 ชม.", min = 48 * 60, max = int.MaxValue }
+            };
+            var byGapBucket = gapBuckets
+                .Select(bucket => new
+                {
+                    bucket.key,
+                    bucket.label,
+                    count = gaps.Count(gap => gap > bucket.min && gap <= bucket.max)
+                })
+                .ToList();
+
+            var byReorderNo = Enumerable.Range(1, ReorderMaxPerRequest)
+                .Select(no => new { reorderNo = no, count = rows.Count(row => row.reorderNo == no) })
+                .ToList();
+
+            var byHospital = rows
+                .GroupBy(row => row.requestingHospitalId)
+                .Select(group =>
+                {
+                    var hospitalGaps = group.Where(row => row.gapFromOriginalMinutes.HasValue)
+                        .Select(row => row.gapFromOriginalMinutes!.Value).ToList();
+                    var hospitalRequests = requestRows.Where(row => row.requestingHospitalId == group.Key).ToList();
+                    return new
+                    {
+                        hospitalId = group.Key,
+                        hospitalName = HospitalName(group.Key),
+                        reorders = group.Count(),
+                        requests = hospitalRequests.Count,
+                        byOwnHospital = group.Count(row => !row.actorIsHub),
+                        byHub = group.Count(row => row.actorIsHub),
+                        requestsAtMax = hospitalRequests.Count(row => row.reorderCount >= ReorderMaxPerRequest),
+                        pickedUpRequests = hospitalRequests.Count(row => row.outcome == "pickedUp"),
+                        avgGapFromOriginalMinutes = AverageOrNull(hospitalGaps),
+                        maxGapFromOriginalMinutes = hospitalGaps.Count == 0 ? (int?)null : hospitalGaps.Max(),
+                        totalExtendHours = group.Sum(row => row.extendHours ?? 0)
+                    };
+                })
+                .OrderByDescending(row => row.reorders)
+                .ThenBy(row => row.hospitalName)
+                .ToList();
+
+            var items = rows.Take(safeLimit).ToList();
+
+            return Ok(new
+            {
+                success = true,
+                generatedAt = now,
+                filters = new
+                {
+                    startDate = startDate?.Date,
+                    endDate = endDate?.Date,
+                    hospitalId = scopedHospitalId
+                },
+                maxReorderPerRequest = ReorderMaxPerRequest,
+                totals = new
+                {
+                    reorders = rows.Count,
+                    requests = requestRows.Count,
+                    hospitals = byHospital.Count,
+                    byOwnHospital = rows.Count(row => !row.actorIsHub),
+                    byHub = rows.Count(row => row.actorIsHub),
+                    requestsAtMax = requestRows.Count(row => row.reorderCount >= ReorderMaxPerRequest),
+                    pickedUpRequests = requestRows.Count(row => row.outcome == "pickedUp"),
+                    avgGapFromOriginalMinutes = AverageOrNull(gaps),
+                    maxGapFromOriginalMinutes = gaps.Count == 0 ? (int?)null : gaps.Max(),
+                    totalExtendHours = rows.Sum(row => row.extendHours ?? 0),
+                    unparsedLogs = rows.Count(row => !row.isParsed)
+                },
+                byOutcome,
+                byGapBucket,
+                byReorderNo,
+                byHospital,
+                items,
+                totalMatched = rows.Count,
+                isTruncated = rows.Count > items.Count,
+                limit = safeLimit,
+                limitations = new[]
+                {
+                    "นับเฉพาะการกด Re-order ที่บันทึกตั้งแต่ติดตั้งระบบ Re-order (เวอร์ชัน 1.3.4) ใบที่เลยกำหนดรับก่อนหน้านั้นและถูกคืนสต๊อกไปแล้วไม่อยู่ในรายงานนี้",
+                    "ช่วงวันที่กรองตามวันที่กด Re-order ไม่ใช่วันที่ส่งใบคำขอหรือวันที่อนุมัติ",
+                    "ระยะห่างจากกำหนดรับครั้งแรก = เวลาที่กด Re-order ลบกำหนดรับก่อน Re-order ครั้งที่ 1 (ไม่ใช่เวลาอนุมัติ) คำนวณ ณ เวลาที่กดและบันทึกไว้ใน log",
+                    "\"โรงพยาบาล\" ในตารางสรุปคือโรงพยาบาลเจ้าของใบคำขอ ส่วน \"ผู้กด\" แยกว่ากดโดยโรงพยาบาลเจ้าของใบเองหรือโดยโรงพยาบาลศูนย์ (HUB)",
+                    "ผลลัพธ์หลัง Re-order ใช้สถานะปัจจุบันของใบคำขอ ณ เวลาที่ดูรายงาน: มารับแล้ว = Shipping/Received/Completed; รอรับ = Approved ที่ยังไม่เลยกำหนดรับ; เลยกำหนดอีกครั้ง = Approved ที่เลยกำหนดรับใหม่; ถูกยกเลิก = Cancelled",
+                    "log ที่อ่านข้อมูลรายละเอียด (JSON) ไม่ได้จะยังถูกนับจำนวนครั้ง แต่ไม่นำไปคำนวณระยะห่างและจำนวนชั่วโมงที่ต่อ",
+                    "เวลาทั้งหมดเป็นเวลาเครื่องเซิร์ฟเวอร์ และรายงานไม่แสดงชื่อผู้ป่วย / HN / การวินิจฉัย"
+                }
+            });
+        }
+
+        private sealed record ReorderReasonData(
+            int? ReorderNo,
+            int? ExtendHours,
+            DateTime? OriginalDeadline,
+            DateTime? PreviousDeadline,
+            DateTime? NewDeadline,
+            int? GapFromOriginalMinutes,
+            int? GapFromPreviousMinutes,
+            string? ActorRole);
+
+        private static ReorderReasonData? ParseReorderReason(string? reason)
+        {
+            if (string.IsNullOrWhiteSpace(reason)) return null;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(reason);
+                var root = doc.RootElement;
+                if (root.ValueKind != System.Text.Json.JsonValueKind.Object) return null;
+
+                int? ReadInt(string name) =>
+                    root.TryGetProperty(name, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.Number && p.TryGetInt32(out var v)
+                        ? v : null;
+                string? ReadString(string name) =>
+                    root.TryGetProperty(name, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString() : null;
+                DateTime? ReadDate(string name) =>
+                    DateTime.TryParseExact(ReadString(name), ReorderDateFormat,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var d) ? d : null;
+
+                return new ReorderReasonData(
+                    ReadInt("reorderNo"),
+                    ReadInt("extendHours"),
+                    ReadDate("originalDeadline"),
+                    ReadDate("previousDeadline"),
+                    ReadDate("newDeadline"),
+                    ReadInt("gapFromOriginalMinutes"),
+                    ReadInt("gapFromPreviousMinutes"),
+                    ReadString("actorRole"));
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                return null;
+            }
+        }
+
         private sealed record StockSummaryRow(int HospitalId, string ProductCode, string BloodGroup, int Quantity);
         private sealed record TransitSummaryRow(int HospitalId, string? BloodGroup, int Quantity);
         private sealed record BagHistorySummary(int BloodUnitId, int Count, DateTime? LastHistoryAt);

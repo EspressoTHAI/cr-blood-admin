@@ -1911,6 +1911,53 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // ============================================================
+        // ตัดยอดคลัง HUB ตอนอนุมัติจ่าย ให้ตรงแหล่งที่มา (source) ของถุง
+        // hospital_blood_stocks แยกแถวตาม hospital_id + product_type + blood_group + source
+        // เดิม UPDATE ไม่กรอง source ทำให้จ่าย 1 ถุงแต่ถูกหักจากทุกแหล่งที่มีกรุ๊ป/ผลิตภัณฑ์เดียวกัน
+        // ============================================================
+        private const int HubStockHospitalId = 1;
+
+        private static string NormalizeStockSource(string? source) =>
+            string.IsNullOrWhiteSpace(source) ? "CENTER" : source.Trim().ToUpper();
+
+        // ถุงที่ยังไม่มีใน bloodunits (คลังแบบนับจำนวน): เลือกแหล่งที่ยังมียอดคงเหลือ
+        // ให้ CENTER ก่อน แล้วตามด้วยแหล่งที่มียอดมากที่สุด; ถ้าไม่มียอดเลยใช้ CENTER
+        private async Task<string> ResolveHubStockSourceForNewUnitAsync(string? productCode, string? bloodGroup)
+        {
+            var pCode = productCode ?? string.Empty;
+            var bGroup = bloodGroup ?? string.Empty;
+            var sources = await _context.Database
+                .SqlQuery<string>($@"
+                    SELECT source AS Value
+                    FROM hospital_blood_stocks
+                    WHERE hospital_id = {HubStockHospitalId}
+                        AND product_type = {pCode}
+                        AND blood_group = {bGroup}
+                        AND quantity > 0
+                    ORDER BY CASE WHEN UPPER(source) = 'CENTER' THEN 0 ELSE 1 END, quantity DESC
+                    LIMIT 1")
+                .ToListAsync();
+            return NormalizeStockSource(sources.FirstOrDefault());
+        }
+
+        private async Task DeductHubStockAsync(string? productCode, string? bloodGroup, string? source)
+        {
+            await _context.Database.ExecuteSqlRawAsync(@"
+                UPDATE hospital_blood_stocks
+                SET quantity = GREATEST(0, quantity - 1),
+                    last_updated = CURRENT_TIMESTAMP
+                WHERE hospital_id = {0}
+                    AND product_type = {1}
+                    AND blood_group = {2}
+                    AND source = {3}
+                    AND quantity > 0;",
+                HubStockHospitalId,
+                productCode ?? string.Empty,
+                bloodGroup ?? string.Empty,
+                NormalizeStockSource(source));
+        }
+
         [HttpPut("requests/approve-v2/{id}")]
         [Authorize(Roles = "HUB_ADMIN")]
         public async Task<IActionResult> ApproveBloodRequestV2(int id, [FromBody] ApproveV2Payload payload)
@@ -1992,7 +2039,8 @@ namespace CrBloodBank.Api.Controllers
                                 Status = "Approved",
                                 HospitalId = request.RequestingHospitalId,
                                 BloodRequestId = request.Id,
-                                ExpiryDate = DateTime.Now.AddDays(35)
+                                ExpiryDate = DateTime.Now.AddDays(35),
+                                Source = await ResolveHubStockSourceForNewUnitAsync(request.productCode, request.BloodType)
                             };
                             _context.BloodUnits.Add(bloodUnit);
                         }
@@ -2017,14 +2065,7 @@ namespace CrBloodBank.Api.Controllers
                             Remarks = $"รพ.ศูนย์อนุมัติจ่าย (จัดจ่าย {payload.ApprovedQuantity}/{request.Amount} ถุง) สำหรับใบเบิกเลขที่ #{request.Id}"
                         });
 
-                        string sqlDeduct = @"
-                            UPDATE hospital_blood_stocks 
-                            SET quantity = GREATEST(0, quantity - 1) 
-                            WHERE hospital_id = 1 
-                                AND product_type = {0} 
-                                AND blood_group = {1} 
-                                AND quantity > 0;";
-                        await _context.Database.ExecuteSqlRawAsync(sqlDeduct, request.productCode, request.BloodType);
+                        await DeductHubStockAsync(request.productCode, request.BloodType, bloodUnit.Source);
                     }
                 }
 
@@ -2346,6 +2387,307 @@ namespace CrBloodBank.Api.Controllers
                     error = ex.Message
                 });
             }
+        }
+
+        // ============================================================
+        // Re-order: ต่อเวลารับเลือดของใบที่เลย Pickup Deadline (ใช้ใบเดิม ไม่สร้างใบใหม่)
+        // - กดได้เฉพาะ HUB_ADMIN และเจ้าหน้าที่ของโรงพยาบาลเจ้าของใบคำขอ
+        // - เฉพาะใบ Approved ที่เลย Pickup Deadline และถุงทุกถุงยัง Approved (ยังไม่ขนส่ง/รับ)
+        // - ต่อเวลาได้ครั้งละ 1–48 ชม. และไม่เกิน 3 ครั้งต่อใบ
+        // - บันทึก blood_request_logs (action = "Reorder"), hospital_id = โรงพยาบาลของผู้กด
+        //   reason เป็น JSON (ดู BuildReorderLogReason) เพื่อนำไปทำรายงานได้
+        // ============================================================
+        public const string ReorderLogAction = "Reorder";
+        private const int MaxReorderCount = 3;
+        private const int MaxReorderExtendHours = 48;
+        private const string ReorderLogDateFormat = "yyyy-MM-dd HH:mm:ss";
+
+        [HttpPut("requests/reorder/{id}")]
+        public async Task<IActionResult> ReorderExpiredBloodRequest(int id, [FromBody] ReorderRequestDto? dto)
+        {
+            if (!CurrentUserId.HasValue)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งานจาก Token" });
+
+            int extendHours = dto?.ExtendHours ?? MaxReorderExtendHours;
+            if (extendHours < 1 || extendHours > MaxReorderExtendHours)
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = $"ต่อเวลารับเลือดได้ครั้งละ 1–{MaxReorderExtendHours} ชั่วโมงเท่านั้น"
+                });
+            }
+
+            var request = await _context.BloodRequests
+                .AsNoTracking()
+                .FirstOrDefaultAsync(r => r.Id == id);
+            if (request == null)
+                return NotFound(new { success = false, message = "ไม่พบใบคำขอเบิกโลหิต" });
+
+            if (!CanAccessHospital(request.RequestingHospitalId))
+                return ForbiddenScope();
+
+            // ใบที่ถูกบันทึกเป็น Expired โดยระบบตรวจ Pickup Deadline รุ่นก่อน 1.3.3 ถูกปลดถุงออกไปแล้ว
+            // (หน้าจอแสดงเป็น Approved เพราะ API รายการใบคำขอแปลง Expired → Approved)
+            if (string.Equals(request.Status?.Trim(), "Expired", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = "ใบนี้เป็นข้อมูลเก่าที่ระบบเดิมปลดถุงออกไปแล้ว ไม่สามารถ Re-order ได้ กรุณาส่งใบคำขอใหม่"
+                });
+            }
+
+            if (!string.Equals(request.Status?.Trim(), "Approved", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = $"Re-order ได้เฉพาะใบจ่ายสถานะ Approved ที่เลยกำหนดรับเลือดแล้ว (ปัจจุบัน: {request.Status})"
+                });
+            }
+
+            var now = DateTime.Now;
+            if (!request.PickupDeadline.HasValue || request.PickupDeadline.Value > now)
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = "ใบคำขอนี้ยังไม่เลยกำหนดรับเลือด จึงยังไม่ต้อง Re-order"
+                });
+            }
+            var previousDeadline = request.PickupDeadline.Value;
+
+            var previousReorderReasons = await _context.BloodRequestLogs
+                .AsNoTracking()
+                .Where(l => l.RequestId == id && l.Action == ReorderLogAction)
+                .OrderBy(l => l.CreatedAt)
+                .ThenBy(l => l.Id)
+                .Select(l => l.Reason)
+                .ToListAsync();
+
+            if (previousReorderReasons.Count >= MaxReorderCount)
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = $"ใบคำขอนี้ Re-order ครบ {MaxReorderCount} ครั้งแล้ว กรุณาติดต่อโรงพยาบาลศูนย์เพื่อคืนสต๊อกและส่งใบคำขอใหม่"
+                });
+            }
+
+            var newDeadline = now.AddHours(extendHours);
+
+            var units = await _context.BloodUnits
+                .AsNoTracking()
+                .Where(u => u.BloodRequestId == id)
+                .Select(u => new { u.BagNumber, u.Status, u.ExpiryDate })
+                .ToListAsync();
+
+            if (!units.Any())
+                return BadRequest(new { success = false, message = "ไม่พบถุงเลือดที่ผูกกับใบจ่ายนี้" });
+
+            if (units.Any(u => !string.Equals(u.Status, "Approved", StringComparison.OrdinalIgnoreCase)))
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = "มีถุงเลือดเริ่มขนส่งหรือรับไปแล้ว ไม่สามารถ Re-order ได้"
+                });
+            }
+
+            // ถุงต้องยังใช้ได้ถึงกำหนดรับใหม่ (ใช้เกณฑ์วันเดียวกับตอนอนุมัติจ่าย)
+            var expiringBags = units
+                .Where(u => u.ExpiryDate.Date < newDeadline.Date)
+                .Select(u => u.BagNumber)
+                .ToList();
+            if (expiringBags.Any())
+            {
+                return BadRequest(new
+                {
+                    success = false,
+                    message = $"ถุงเลือด {string.Join(", ", expiringBags)} จะหมดอายุก่อนกำหนดรับใหม่ " +
+                              "ไม่สามารถ Re-order ได้ กรุณาติดต่อโรงพยาบาลศูนย์"
+                });
+            }
+
+            // ระยะห่างนับจาก deadline ครั้งแรก (ก่อน Re-order ครั้งที่ 1) ซึ่งเก็บไว้ใน log แรก
+            var originalDeadline = previousDeadline;
+            if (previousReorderReasons.Count > 0 &&
+                TryReadReorderOriginalDeadline(previousReorderReasons[0], out var firstDeadline))
+            {
+                originalDeadline = firstDeadline;
+            }
+
+            int reorderNo = previousReorderReasons.Count + 1;
+            int actorHospitalId = CurrentHospitalId ?? (IsHubAdmin ? HubStockHospitalId : request.RequestingHospitalId);
+            string actorRole = User.FindFirst(System.Security.Claims.ClaimTypes.Role)?.Value
+                               ?? (IsHubAdmin ? "HUB_ADMIN" : string.Empty);
+
+            string reasonJson = BuildReorderLogReason(
+                reorderNo, originalDeadline, previousDeadline, newDeadline, now,
+                extendHours, request.RequestingHospitalId, actorHospitalId, actorRole);
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                // เงื่อนไข PickupDeadline เดิมกันการกดซ้ำพร้อมกัน (ให้ผ่านได้ครั้งเดียว)
+                var affected = await _context.BloodRequests
+                    .Where(r => r.Id == id &&
+                                r.Status == "Approved" &&
+                                r.PickupDeadline == previousDeadline)
+                    .ExecuteUpdateAsync(s => s.SetProperty(r => r.PickupDeadline, (DateTime?)newDeadline));
+
+                if (affected == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return Conflict(new
+                    {
+                        success = false,
+                        message = "ใบคำขอนี้ถูกเปลี่ยนแปลงไปแล้ว กรุณารีเฟรชหน้าแล้วลองใหม่"
+                    });
+                }
+
+                _context.BloodRequestLogs.Add(new BloodRequestLog
+                {
+                    RequestId = id,
+                    UserId = CurrentUserId.Value,
+                    HospitalId = actorHospitalId,
+                    Action = ReorderLogAction,
+                    OldStatus = request.Status,
+                    NewStatus = request.Status,
+                    Reason = reasonJson,
+                    IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    CreatedAt = now
+                });
+
+                string actorText = IsHubAdmin ? "โรงพยาบาลศูนย์" : "โรงพยาบาลปลายทาง";
+                await AddTimelineLogAsync(
+                    id,
+                    request.Status ?? "Approved",
+                    $"{actorText} Re-order ครั้งที่ {reorderNo}/{MaxReorderCount}: ต่อเวลารับโลหิต {extendHours} ชม. " +
+                    $"(กำหนดรับใหม่ {newDeadline:dd/MM/yyyy HH:mm})",
+                    CurrentUserId);
+
+                // แจ้งอีกฝ่าย: รพ.ปลายทางกด → แจ้ง HUB / HUB กด → แจ้ง รพ.ปลายทาง
+                int notifyHospitalId = IsHubAdmin ? request.RequestingHospitalId : HubStockHospitalId;
+                var targetUserIds = await _context.Users
+                    .Where(u => u.HospitalId == notifyHospitalId && u.Id != CurrentUserId.Value)
+                    .Select(u => u.Id)
+                    .ToListAsync();
+
+                string notifyMessage =
+                    $"ใบคำขอ #{id} Re-order ครั้งที่ {reorderNo}/{MaxReorderCount} " +
+                    $"ต่อเวลารับโลหิต {extendHours} ชม. (กำหนดรับใหม่ {newDeadline:dd/MM/yyyy HH:mm})";
+
+                foreach (var userId in targetUserIds)
+                {
+                    _context.Notifications.Add(new Notification
+                    {
+                        UserId = userId,
+                        ReferenceType = "BloodRequest",
+                        ReferenceId = id,
+                        Title = "Re-order ต่อเวลารับเลือด",
+                        Message = notifyMessage,
+                        Type = "Reorder",
+                        IsRead = false,
+                        CreatedAt = now
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                await FirePushToUsersAsync(targetUserIds, "🔁 Re-order ต่อเวลารับเลือด", notifyMessage, "./");
+
+                return Ok(new
+                {
+                    success = true,
+                    requestId = id,
+                    reorderNo,
+                    maxReorder = MaxReorderCount,
+                    remainingReorders = MaxReorderCount - reorderNo,
+                    extendHours,
+                    pickupDeadline = newDeadline,
+                    message = $"🔁 Re-order ครั้งที่ {reorderNo}/{MaxReorderCount} สำเร็จ ต่อเวลารับโลหิต {extendHours} ชม."
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new
+                {
+                    success = false,
+                    message = "เกิดข้อผิดพลาดในการ Re-order ใบคำขอ",
+                    error = ex.Message
+                });
+            }
+        }
+
+        // รูปแบบ reason ของ log Re-order (JSON object, schemaVersion = 1, เวลาเป็นเวลาเครื่องเซิร์ฟเวอร์
+        // รูปแบบ yyyy-MM-dd HH:mm:ss ปี ค.ศ.) — อ่านใน MySQL ได้ด้วย JSON_EXTRACT(reason, '$.gapFromOriginalMinutes')
+        //   reorderNo               ครั้งที่ Re-order (1–3)
+        //   originalDeadline        กำหนดรับครั้งแรกก่อน Re-order ใด ๆ
+        //   previousDeadline        กำหนดรับที่เพิ่งหมดก่อนกดครั้งนี้
+        //   newDeadline             กำหนดรับใหม่หลังกด
+        //   reorderedAt             เวลาที่กด
+        //   extendHours             จำนวนชั่วโมงที่ต่อ
+        //   gapFromOriginalMinutes  reorderedAt - originalDeadline (นาที)
+        //   gapFromPreviousMinutes  reorderedAt - previousDeadline (นาที)
+        //   requestingHospitalId    โรงพยาบาลเจ้าของใบคำขอ
+        //   actorHospitalId         โรงพยาบาลของผู้กด (ตรงกับคอลัมน์ hospital_id)
+        //   actorRole               role ของผู้กด
+        private static string BuildReorderLogReason(
+            int reorderNo,
+            DateTime originalDeadline,
+            DateTime previousDeadline,
+            DateTime newDeadline,
+            DateTime reorderedAt,
+            int extendHours,
+            int requestingHospitalId,
+            int actorHospitalId,
+            string actorRole)
+        {
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            return JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                reorderNo,
+                originalDeadline = originalDeadline.ToString(ReorderLogDateFormat, inv),
+                previousDeadline = previousDeadline.ToString(ReorderLogDateFormat, inv),
+                newDeadline = newDeadline.ToString(ReorderLogDateFormat, inv),
+                reorderedAt = reorderedAt.ToString(ReorderLogDateFormat, inv),
+                extendHours,
+                gapFromOriginalMinutes = (int)Math.Floor((reorderedAt - originalDeadline).TotalMinutes),
+                gapFromPreviousMinutes = (int)Math.Floor((reorderedAt - previousDeadline).TotalMinutes),
+                requestingHospitalId,
+                actorHospitalId,
+                actorRole
+            });
+        }
+
+        private static bool TryReadReorderOriginalDeadline(string? reason, out DateTime value)
+        {
+            value = default;
+            if (string.IsNullOrWhiteSpace(reason)) return false;
+            try
+            {
+                using var doc = JsonDocument.Parse(reason);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("originalDeadline", out var prop) &&
+                    prop.ValueKind == JsonValueKind.String)
+                {
+                    return DateTime.TryParseExact(
+                        prop.GetString(),
+                        ReorderLogDateFormat,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None,
+                        out value);
+                }
+            }
+            catch (JsonException)
+            {
+            }
+            return false;
         }
 
         [HttpPut("requests/cancel/{id}")]
@@ -2790,7 +3132,8 @@ namespace CrBloodBank.Api.Controllers
                             Status = "Approved",
                             HospitalId = request.RequestingHospitalId,
                             BloodRequestId = request.Id,
-                            ExpiryDate = DateTime.Now.AddDays(35)
+                            ExpiryDate = DateTime.Now.AddDays(35),
+                            Source = await ResolveHubStockSourceForNewUnitAsync(request.productCode, request.BloodType)
                         };
 
                         _context.BloodUnits.Add(bloodUnit);
@@ -2819,19 +3162,7 @@ namespace CrBloodBank.Api.Controllers
                             $"สำหรับใบเบิกเลขที่ #{request.Id}"
                     });
 
-                    string sqlDeduct = @"
-                        UPDATE hospital_blood_stocks 
-                        SET quantity = GREATEST(0, quantity - 1) 
-                        WHERE hospital_id = 1 
-                            AND product_type = {0} 
-                            AND blood_group = {1} 
-                            AND quantity > 0;";
-
-                    await _context.Database.ExecuteSqlRawAsync(
-                        sqlDeduct,
-                        request.productCode,
-                        request.BloodType
-                    );
+                    await DeductHubStockAsync(request.productCode, request.BloodType, bloodUnit.Source);
                 }
 
                 string approvedBagsText = string.Join(", ", normalizedBagNumbers);
@@ -2972,7 +3303,8 @@ namespace CrBloodBank.Api.Controllers
                             Status = "Approved",
                             HospitalId = request.RequestingHospitalId,
                             BloodRequestId = request.Id,
-                            ExpiryDate = DateTime.Now.AddDays(35)
+                            ExpiryDate = DateTime.Now.AddDays(35),
+                            Source = await ResolveHubStockSourceForNewUnitAsync(request.productCode, request.BloodType)
                         };
                         _context.BloodUnits.Add(bloodUnit);
                     }
@@ -2997,15 +3329,7 @@ namespace CrBloodBank.Api.Controllers
                         Remarks = $"รพ.ศูนย์อนุมัติจ่าย โอนย้ายเข้าใบเบิกเลขที่ #{request.Id} สู่ รพ.ปลายทาง"
                     });
 
-                    string sqlDeduct = @"
-                        UPDATE hospital_blood_stocks 
-                        SET quantity = quantity - 1 
-                        WHERE hospital_id = 1 
-                            AND product_type = {0} 
-                            AND blood_group = {1} 
-                            AND quantity > 0;";
-
-                    await _context.Database.ExecuteSqlRawAsync(sqlDeduct, request.productCode, request.BloodType);
+                    await DeductHubStockAsync(request.productCode, request.BloodType, bloodUnit.Source);
                 }
 
                 int hours = payload.DeadlineHours > 0 ? payload.DeadlineHours : 48;
@@ -4860,6 +5184,12 @@ namespace CrBloodBank.Api.Controllers
             public int UserId { get; set; }
             public int HospitalId { get; set; }
             public string Reason { get; set; } = string.Empty;
+        }
+
+        public class ReorderRequestDto
+        {
+            // จำนวนชั่วโมงที่ต่อ (1–48); ไม่ส่งมา = 48
+            public int? ExtendHours { get; set; }
         }
 
         public class UseBagPayload
