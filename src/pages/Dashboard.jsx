@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect, useRef } from "react";
 import RequestTimelineModal from "./RequestTimelineModal"; // ปรับ Path ตามโครงสร้างโฟลเดอร์ของคุณ
+import RequestDetailModal from "../components/RequestDetailModal";
 import { apiFetch } from "../api/apiClient";
 import {
   fetchBloodSourceCatalog,
@@ -692,6 +693,9 @@ function Dashboard({
     setSelectedRequestIdForTimeline(requestId);
     setIsTimelineModalOpen(true);
   };
+
+  // Modal รายละเอียดใบคำขอ (ใช้ในแท็บด้านล่าง)
+  const [detailRequestId, setDetailRequestId] = useState(null);
 
   const uId = user?.id || user?.Id || user?.userId || user?.user_id;
   const myHospitalId = user?.hospitalId || user?.hospital_id || 1;
@@ -1677,8 +1681,33 @@ th { background:#f3f4f6; }
     "pending",
     "acknowledged",
     "approved",
+    "outstanding",
     "expired",
   ];
+
+  // ใบค้างจ่าย: แสดงปุ่มส่งขนส่งเฉพาะเมื่อยังมีถุงสถานะ Approved ที่ยังไม่ได้ส่ง
+  // (สถานะรายถุงมาจาก DispensedUnits ของ requests/tracking; ถ้าไม่มีข้อมูลให้แสดงปุ่ม เพราะ API ตรวจซ้ำอยู่แล้ว)
+  const unshippedUnitsByRequest = new Map();
+  historyLogistics.forEach((item) => {
+    const units = item.dispensedUnits || item.DispensedUnits;
+    if (!Array.isArray(units)) return;
+    const requestId = String(item.requestId ?? item.RequestId ?? "");
+    if (!requestId) return;
+    const approvedCount = units.filter(
+      (unit) =>
+        String(unit.status ?? unit.Status ?? "").toLowerCase() === "approved",
+    ).length;
+    unshippedUnitsByRequest.set(requestId, approvedCount);
+  });
+  const canDispatchShipping = (req, reqStatus) => {
+    if (reqStatus === "approved") return true;
+    if (reqStatus !== "outstanding") return false;
+    if (Number(req.approvedQuantity ?? req.ApprovedQuantity ?? 0) <= 0)
+      return false;
+    const requestId = String(req.id ?? req.Id ?? "");
+    if (!unshippedUnitsByRequest.has(requestId)) return true;
+    return unshippedUnitsByRequest.get(requestId) > 0;
+  };
 
   const sortedPendingRequests = [...(requests || [])]
     .filter((r) => {
@@ -2092,6 +2121,95 @@ th { background:#f3f4f6; }
   const cancelTotalPages = Math.ceil(
     filteredCancelledItems.length / bottomTabPageSize,
   );
+
+  // ---------- ปุ่มรายละเอียด / Timeline / พิมพ์ใบเบิก ในแท็บด้านล่าง ----------
+  const isHubAdmin = String(user?.role || "").toUpperCase() === "HUB_ADMIN";
+  const findRequestById = (requestId) =>
+    (requests || []).find(
+      (row) => String(row?.id ?? row?.Id) === String(requestId),
+    ) || null;
+  const findTrackingById = (requestId) =>
+    historyLogistics.find(
+      (row) =>
+        String(row?.requestId ?? row?.RequestId ?? row?.id ?? row?.Id) ===
+        String(requestId),
+    ) || null;
+  // HUB เห็นทุกใบ / รพ.อื่นเห็นเฉพาะใบของโรงพยาบาลตัวเอง
+  const canViewRequestDetail = (hospitalId) =>
+    isHubAdmin || Number(hospitalId) === Number(myHospitalId);
+  // พิมพ์ใบเบิกได้เฉพาะ รพ.ปลายทาง (เจ้าของใบคำขอ) และมีถุงที่อนุมัติแล้ว
+  const canPrintRequestSlip = (req) =>
+    Boolean(req) &&
+    !isHubAdmin &&
+    Number(req.requestingHospitalId ?? req.RequestingHospitalId) ===
+      Number(myHospitalId) &&
+    Number(req.approvedQuantity ?? req.ApprovedQuantity ?? 0) > 0;
+
+  const bottomActionButtonStyle = {
+    height: "30px",
+    padding: "0 8px",
+    background: "#ffffff",
+    color: "#475569",
+    border: "1px solid #cbd5e1",
+    borderRadius: "6px",
+    cursor: "pointer",
+    fontSize: "11px",
+    fontWeight: "bold",
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+    whiteSpace: "nowrap",
+  };
+
+  const renderBottomRowActions = (requestId, hospitalId, options = {}) => {
+    if (!requestId || !canViewRequestDetail(hospitalId)) return "-";
+    const fullRequest = findRequestById(requestId);
+    return (
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: "6px",
+          flexWrap: options.nowrap ? "nowrap" : "wrap",
+        }}
+      >
+        <button
+          type="button"
+          onClick={() => setDetailRequestId(requestId)}
+          style={{ ...bottomActionButtonStyle, color: "#0369a1" }}
+          title="ดูรายละเอียดใบคำขอ"
+        >
+          <Icon name="eye" size={14} />
+          รายละเอียด
+        </button>
+        <button
+          type="button"
+          onClick={() => handleOpenTimelineModal(requestId)}
+          style={bottomActionButtonStyle}
+          title="ดูประวัติการดำเนินการ (Audit Timeline Logs)"
+        >
+          <Icon name="clipboard" size={14} />
+          Timeline
+        </button>
+        {canPrintRequestSlip(fullRequest) && (
+          <button
+            type="button"
+            onClick={() => handlePrintBloodRequestForDriver(fullRequest)}
+            style={{
+              ...bottomActionButtonStyle,
+              background: "#fef3c7",
+              color: "#92400e",
+              border: "1px solid #fcd34d",
+            }}
+            title="พิมพ์ใบเบิกเลือด"
+          >
+            <Icon name="print" size={14} />
+            พิมพ์ใบเบิก
+          </button>
+        )}
+      </div>
+    );
+  };
 
   const handleOpenNotification = async (notification) => {
     const notificationId = notification?.id ?? notification?.Id;
@@ -3766,6 +3884,7 @@ th { background:#f3f4f6; }
                   <option value="all">สถานะทั้งหมด</option>
                   <option value="pending">⏳ รอจ่าย</option>
                   <option value="approved">✅ อนุมัติแล้ว</option>
+                  <option value="outstanding">🧾 ค้างจ่าย</option>
                   <option value="expired">⌛ หมดอายุ (Expired)</option>
                 </select>
               </div>
@@ -4106,7 +4225,15 @@ th { background:#f3f4f6; }
             )
               return false;
 
-            if (filterStatus === "expired" && reqStatus !== "expired")
+            // หมดอายุ = ใบ Approved ที่เลย Pickup Deadline (API ส่ง Expired มาเป็น Approved)
+            // ใช้เกณฑ์เดียวกับป้ายสถานะและปุ่มคืนสต๊อก
+            if (
+              filterStatus === "expired" &&
+              getEffectiveRequestStatus(
+                reqStatus,
+                req.pickupDeadline || req.PickupDeadline || req.pickup_deadline,
+              ) !== "expired"
+            )
               return false;
             if (onlyHasDonor && !hasDonor) return false;
             if (
@@ -4920,7 +5047,7 @@ th { background:#f3f4f6; }
                                   </button>
                                 )}
 
-                                {reqStatus === "approved" &&
+                                {canDispatchShipping(req, reqStatus) &&
                                   !isExpiredForReturn && (
                                     <button
                                       onClick={() =>
@@ -5499,6 +5626,9 @@ th { background:#f3f4f6; }
                   <th style={{ padding: "12px 8px", color: "#15803d" }}>
                     ถุงเลือดที่จัดจ่าย
                   </th>
+                  <th style={{ padding: "12px 8px", color: "#15803d" }}>
+                    การดำเนินการ
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -5710,6 +5840,12 @@ th { background:#f3f4f6; }
                           ? bagsList.join(", ")
                           : item.bagNumber || item.BagNumber || "-"}
                       </td>
+                      <td style={{ padding: "14px 8px" }}>
+                        {renderBottomRowActions(
+                          item.requestId ?? item.RequestId ?? item.id ?? item.Id,
+                          targetHospId,
+                        )}
+                      </td>
                     </tr>
                   );
                 })}
@@ -5769,6 +5905,9 @@ th { background:#f3f4f6; }
                   </th>
                   <th style={{ padding: "12px 8px", color: "#166534" }}>
                     สถานะ
+                  </th>
+                  <th style={{ padding: "12px 8px", color: "#166534" }}>
+                    การดำเนินการ
                   </th>
                 </tr>
               </thead>
@@ -5880,13 +6019,16 @@ th { background:#f3f4f6; }
                           Completed
                         </span>
                       </td>
+                      <td style={{ padding: "12px 8px" }}>
+                        {renderBottomRowActions(id, hospitalId)}
+                      </td>
                     </tr>
                   );
                 })}
                 {paginatedCompletedItems.length === 0 && (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       style={{
                         padding: "28px",
                         textAlign: "center",
@@ -6144,6 +6286,15 @@ th { background:#f3f4f6; }
                             whiteSpace: "nowrap",
                           }}
                         >
+                          <div
+                            style={{
+                              display: "flex",
+                              alignItems: "center",
+                              justifyContent: "center",
+                              gap: "6px",
+                              flexWrap: "nowrap",
+                            }}
+                          >
                           {user?.role === "HUB_ADMIN" && (
                             <button
                               type="button"
@@ -6175,6 +6326,13 @@ th { background:#f3f4f6; }
                               จ่ายเพิ่ม {outstandingQty}
                             </button>
                           )}
+                          {renderBottomRowActions(
+                            item.id ?? item.Id,
+                            item.requestingHospitalId ??
+                              item.RequestingHospitalId,
+                            { nowrap: true },
+                          )}
+                          </div>
                         </td>
                       </tr>
                     );
@@ -6329,6 +6487,9 @@ th { background:#f3f4f6; }
                   <th style={{ padding: "12px 8px", color: "#dc2626" }}>
                     สาเหตุการยกเลิก / ปฏิเสธ
                   </th>
+                  <th style={{ padding: "12px 8px", color: "#dc2626" }}>
+                    การดำเนินการ
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -6372,6 +6533,13 @@ th { background:#f3f4f6; }
                         }}
                       >
                         {actualReason}
+                      </td>
+                      <td style={{ padding: "12px 8px" }}>
+                        {renderBottomRowActions(
+                          item.id ?? item.Id,
+                          item.requestingHospitalId ??
+                            item.RequestingHospitalId,
+                        )}
                       </td>
                     </tr>
                   );
@@ -7824,6 +7992,36 @@ th { background:#f3f4f6; }
         requestId={selectedRequestIdForTimeline}
         apiBaseUrl={apiBaseUrl}
       />
+
+      {detailRequestId !== null &&
+        (() => {
+          const detailRequest = findRequestById(detailRequestId);
+          const detailTracking = findTrackingById(detailRequestId);
+          const detailHospitalId =
+            detailRequest?.requestingHospitalId ??
+            detailRequest?.RequestingHospitalId ??
+            detailTracking?.requestingHospitalId ??
+            detailTracking?.RequestingHospitalId;
+          return (
+            <RequestDetailModal
+              isOpen
+              onClose={() => setDetailRequestId(null)}
+              request={detailRequest}
+              tracking={detailTracking}
+              hospitalName={
+                detailTracking?.hospitalName ??
+                detailTracking?.HospitalName ??
+                getHospitalName(detailHospitalId)
+              }
+              onOpenTimeline={() => handleOpenTimelineModal(detailRequestId)}
+              onPrint={
+                canPrintRequestSlip(detailRequest)
+                  ? () => handlePrintBloodRequestForDriver(detailRequest)
+                  : null
+              }
+            />
+          );
+        })()}
     </div>
   );
 }
