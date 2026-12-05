@@ -50,6 +50,8 @@ namespace CrBloodBank.Api.Data
         // Patient Refill
         // ============================
         public DbSet<RBUAPI.Models.PatientRefill> PatientRefills { get; set; }
+        // ข้อมูลเพิ่มเติมของรายการเติมเลือด (Scripts/003_create_patient_refill_details.sql)
+        public DbSet<RBUAPI.Models.PatientRefillDetail> PatientRefillDetails { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

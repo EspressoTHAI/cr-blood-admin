@@ -1,4 +1,8 @@
 import { apiFetch } from "../api/apiClient";
+import { RefillPagination, RefillStepCell, RefillSummaryCards } from "../components/RefillStatus";
+import RefillAcknowledgeModal from "../components/RefillAcknowledgeModal";
+import RefillAppointmentSlip from "../components/RefillAppointmentSlip";
+import { REFILL_CARDS, formatPhone, formatThaiDate, isMyRefillTask, matchesRefillCard } from "../components/refillStage";
 import React, { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
 import Icon from "../components/Icon";
@@ -18,12 +22,17 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   const [unreadCount, setUnreadCount] = useState(0);
   const [selectedIdsForExport, setSelectedIdsForExport] = useState([]);
 
-  // 🎯 Badges Summary สถิติสำหรับ HUB_ADMIN
-  const [hubSummary, setHubSummary] = useState({
-    pendingAckCount: 0,
-    dueSoonCount: 0,
-    transfusedCount: 0,
-  });
+  // ข้อมูลเพิ่มเติม (เบอร์โทร / วันที่รับเลือด) ใช้ได้เมื่อติดตั้ง Scripts/003 แล้ว
+  const [detailsAvailable, setDetailsAvailable] = useState(false);
+  // Card ที่เลือกกรองรายการ (key ใน REFILL_CARDS) / รายการที่กำลังกดรับทราบ / เอกสารที่จะพิมพ์
+  const [cardFilter, setCardFilter] = useState(null);
+  const [ackItem, setAckItem] = useState(null);
+  const [printMode, setPrintMode] = useState("handover"); // "handover" = ใบนำส่ง พขร. | "slip" = ใบนัดผู้ป่วย
+  const [slipItem, setSlipItem] = useState(null);
+  // แบ่งหน้าตาราง (แยกหน้าของแต่ละแท็บ ใช้จำนวนแถวต่อหน้าร่วมกัน)
+  const [outboxPage, setOutboxPage] = useState(1);
+  const [inboxPage, setInboxPage] = useState(1);
+  const [refillPageSize, setRefillPageSize] = useState(20);
 
   // 🎯 Filter สำหรับ Inbox และ Outbox
   const [filterStartDate, setFilterStartDate] = useState("");
@@ -47,6 +56,14 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   // 🎯 Modal แสดง Tracking Timeline
   const [trackingItem, setTrackingItem] = useState(null);
 
+  // สั่งพิมพ์หลังเอกสารที่เลือก (ใบนำส่ง / ใบนัด) แสดงผลแล้ว
+  const [printRequest, setPrintRequest] = useState(0);
+  useEffect(() => {
+    if (printRequest === 0) return undefined;
+    const timer = window.setTimeout(() => window.print(), 50);
+    return () => window.clearTimeout(timer);
+  }, [printRequest]);
+
   // Check สิทธิ์ว่าเป็น HUB_ADMIN หรือไม่
   const isHubAdmin = user?.role === "HUB_ADMIN" || user?.role === "SUPER_ADMIN";
 
@@ -55,6 +72,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
     patientIdCard: "",
     patientName: "",
     hn: "",
+    patientPhone: "",
     bloodType: "O",
     productCode: "PRC",
     amount: 1,
@@ -77,6 +95,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       .then((data) => {
         setRefillList(data.items || []);
         setUnreadCount(data.unreadCount || 0);
+        if (typeof data.detailsAvailable === "boolean") setDetailsAvailable(data.detailsAvailable);
       })
       .catch((err) => console.error("Error loading refills:", err));
   };
@@ -90,21 +109,15 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       })
       .then((data) => {
         setOutboxList(data.items || data || []);
+        if (typeof data.detailsAvailable === "boolean") setDetailsAvailable(data.detailsAvailable);
       })
       .catch((err) => console.error("Error loading outbox:", err));
   };
 
-  // 🎯 โหลด Badges สรุปสถิติ HUB
+  // เรียกสรุปของ HUB เพื่อให้หลังบ้านตรวจรายการใกล้กำหนดรับและแจ้งเตือน รพ.ปลายทาง
+  // (ตัวเลขบน Card คำนวณจากรายการที่โหลดแล้ว ไม่ใช้ค่าจาก endpoint นี้)
   const loadHubSummary = () => {
     apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/hub-summary`)
-      .then((res) => res.json())
-      .then((data) => {
-        setHubSummary({
-          pendingAckCount: data.pendingAckCount || 0,
-          dueSoonCount: data.dueSoonCount || 0,
-          transfusedCount: data.transfusedCount || 0,
-        });
-      })
       .catch((err) => console.error("Error loading summary:", err));
   };
 
@@ -149,6 +162,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       String(item.destinationHospitalId) !== String(filterHospitalId)
     )
       return false;
+    if (cardFilter && !matchesRefillCard(item, cardFilter)) return false;
 
     return true;
   });
@@ -158,8 +172,22 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
     const appDate = item.appointmentDate?.split("T")[0];
     if (filterStartDate && appDate < filterStartDate) return false;
     if (filterEndDate && appDate > filterEndDate) return false;
+    if (cardFilter && !matchesRefillCard(item, cardFilter)) return false;
     return true;
   });
+
+  // หน้าปัจจุบันถูกจำกัดไม่ให้เกินจำนวนหน้าหลังกรอง (เช่น เปลี่ยนตัวกรองแล้วรายการลดลง)
+  const outboxTotalPages = Math.max(1, Math.ceil(filteredOutboxList.length / refillPageSize));
+  const safeOutboxPage = Math.min(outboxPage, outboxTotalPages);
+  const pagedOutboxList = filteredOutboxList.slice((safeOutboxPage - 1) * refillPageSize, safeOutboxPage * refillPageSize);
+  const inboxTotalPages = Math.max(1, Math.ceil(filteredRefillList.length / refillPageSize));
+  const safeInboxPage = Math.min(inboxPage, inboxTotalPages);
+  const pagedRefillList = filteredRefillList.slice((safeInboxPage - 1) * refillPageSize, safeInboxPage * refillPageSize);
+  const changeRefillPageSize = (size) => {
+    setRefillPageSize(size);
+    setOutboxPage(1);
+    setInboxPage(1);
+  };
 
   // Submit ฟอร์มสร้างเคสเติมเลือด
   const handleSubmitRefill = (e) => {
@@ -191,6 +219,17 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       return;
     }
 
+    if (detailsAvailable) {
+      const phoneDigits = String(formData.patientPhone || "").replace(/\D/g, "");
+      if (phoneDigits.length < 9 || phoneDigits.length > 10) {
+        showToast("⚠️ กรุณากรอกเบอร์โทรผู้ป่วยเป็นตัวเลข 9-10 หลัก");
+        return;
+      }
+      payload.patientPhone = phoneDigits;
+    } else {
+      delete payload.patientPhone;
+    }
+
     apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/create`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -206,12 +245,15 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
         return data;
       })
       .then((data) => {
-        showToast(data.message || "✅ ส่งข้อมูลเติมเลือดเรียบร้อยแล้ว");
+        showToast(
+          `${data.message || "✅ ส่งข้อมูลเติมเลือดเรียบร้อยแล้ว"} กด "ใบนัด" ในรายการเพื่อพิมพ์ใบนัดให้ผู้ป่วย`,
+        );
         setActiveTab("outbox");
         setFormData({
           patientIdCard: "",
           patientName: "",
           hn: "",
+          patientPhone: "",
           bloodType: "O",
           productCode: defaultProductCode,
           amount: 1,
@@ -297,21 +339,14 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       .catch(() => showToast("❌ บันทึกการให้เลือดไม่สำเร็จ"));
   };
 
-  const handleAcknowledge = (id) => {
-    apiFetch(`${apiBaseUrl}/api/BloodBank/patient-refill/acknowledge/${id}`, {
-      method: "POST",
-    })
-      .then((res) => res.json())
-      .then((data) => {
-        if (data.success) {
-          showToast("✅ รับทราบรายการเรียบร้อย");
-          loadInboxData();
-          if (isHubAdmin) loadHubSummary();
-        } else {
-          showToast("❌ เกิดข้อผิดพลาดในการอัปเดตสถานะ");
-        }
-      })
-      .catch(() => showToast("❌ ไม่สามารถอัปเดตสถานะได้"));
+  // รับทราบ / เปลี่ยนวันที่รับ: เปิดหน้าต่าง RefillAcknowledgeModal
+  const handleAcknowledgeSaved = (result, { keepOpen }) => {
+    if (!keepOpen) showToast(result?.message || "✅ รับทราบรายการเรียบร้อย");
+    loadInboxData();
+    if (isHubAdmin) {
+      loadOutboxData();
+      loadHubSummary();
+    }
   };
 
   const toggleSelectRefill = (id) => {
@@ -373,7 +408,16 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       showToast("⚠️ กรุณาเลือกรายการคนไข้อย่างน้อย 1 รายการเพื่อออกใบนำส่ง");
       return;
     }
-    window.print();
+    setPrintMode("handover");
+    setSlipItem(null);
+    setPrintRequest((n) => n + 1);
+  };
+
+  // ใบนัดผู้ป่วย (HUB พิมพ์ให้ผู้ป่วย 1 คน / 1 ใบ)
+  const handlePrintSlip = (item) => {
+    setPrintMode("slip");
+    setSlipItem(item);
+    setPrintRequest((n) => n + 1);
   };
 
   // Helper สำหรับแปลงสีป้ายสถานะ
@@ -453,7 +497,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
           @media print {
             @page {
-              size: A4 landscape;
+              size: ${printMode === "slip" ? "A5 portrait" : "A4 landscape"};
               margin: 10mm;
             }
 
@@ -498,101 +542,18 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
         `}
       </style>
 
-      {/* 🎯 Badges Summary การ์ดแจ้งเตือนสถิติ 3 ใบด้านบน (เฉพาะ HUB_ADMIN) */}
-      {isHubAdmin && (
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns: "1fr 1fr 1fr",
-            gap: "15px",
-            marginBottom: "20px",
-          }}
-        >
-          <div
-            style={{
-              background: "#fffbebf5",
-              padding: "15px",
-              borderRadius: "8px",
-              border: "1px solid #fef3c7",
-              display: "flex",
-              alignItems: "center",
-              gap: "12px",
-            }}
-          >
-            <Icon name="warning" size={28} />
-            <div>
-              <div
-                style={{
-                  fontSize: "22px",
-                  fontWeight: "bold",
-                  color: "#b45309",
-                }}
-              >
-                {hubSummary.pendingAckCount}
-              </div>
-              <div style={{ fontSize: "13px", color: "#78350f" }}>
-                รพ. ปลายทาง ค้างกดรับทราบ
-              </div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: "#fef2f2",
-              padding: "15px",
-              borderRadius: "8px",
-              border: "1px solid #fecaca",
-              display: "flex",
-              alignItems: "center",
-              gap: "12px",
-            }}
-          >
-            <Icon name="alarmClock" size={28} />
-            <div>
-              <div
-                style={{
-                  fontSize: "22px",
-                  fontWeight: "bold",
-                  color: "#dc2626",
-                }}
-              >
-                {hubSummary.dueSoonCount}
-              </div>
-              <div style={{ fontSize: "13px", color: "#991b1b" }}>
-                ใกล้ถึงวันนัด (ค้างจ่าย/รับ)
-              </div>
-            </div>
-          </div>
-
-          <div
-            style={{
-              background: "#f0fdf4",
-              padding: "15px",
-              borderRadius: "8px",
-              border: "1px solid #bbf7d0",
-              display: "flex",
-              alignItems: "center",
-              gap: "12px",
-            }}
-          >
-            <Icon name="syringe" size={28} />
-            <div>
-              <div
-                style={{
-                  fontSize: "22px",
-                  fontWeight: "bold",
-                  color: "#16a34a",
-                }}
-              >
-                {hubSummary.transfusedCount}
-              </div>
-              <div style={{ fontSize: "13px", color: "#14532d" }}>
-                ให้เลือดผู้ป่วยเสร็จสิ้นแล้ว
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Card สรุปสถานะ (ทุกบทบาท) — HUB เห็นทุกโรงพยาบาล / รพ.ปลายทางเห็นเฉพาะของตนเอง กดเพื่อกรองรายการ */}
+      <RefillSummaryCards
+        items={isHubAdmin ? outboxList : refillList}
+        activeKey={cardFilter}
+        scopeLabel={isHubAdmin ? "สรุปรายการเติมเลือดทุกโรงพยาบาล (กด Card เพื่อกรองรายการ)" : "สรุปรายการเติมเลือดของโรงพยาบาลเรา (กด Card เพื่อกรองรายการ)"}
+        onSelect={(key) => {
+          setCardFilter(key);
+          setOutboxPage(1);
+          setInboxPage(1);
+          if (key) setActiveTab(isHubAdmin ? "outbox" : "inbox");
+        }}
+      />
 
       {/* แถบ Tab เมนูหลัก */}
       <div
@@ -830,6 +791,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             </div>
           </div>
 
+          {cardFilter && (
+            <div className="prf-filter-chip">
+              กำลังแสดงเฉพาะ: <b>{REFILL_CARDS.find((c) => c.key === cardFilter)?.label}</b>
+              <button type="button" onClick={() => setCardFilter(null)}>แสดงทั้งหมด</button>
+            </div>
+          )}
           <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
@@ -840,6 +807,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
                 <th style={{ padding: "10px" }}>เลขถุงเลือด</th>
                 <th style={{ padding: "10px" }}>วันที่จ่ายเลือด</th>
+                <th style={{ padding: "10px" }}>ขั้นตอน</th>
                 <th style={{ padding: "10px" }}>สถานะ / การดำเนินการ</th>
               </tr>
             </thead>
@@ -847,7 +815,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               {filteredOutboxList.length === 0 ? (
                 <tr>
                   <td
-                    colSpan="8"
+                    colSpan="9"
                     style={{
                       textAlign: "center",
                       padding: "20px",
@@ -858,8 +826,8 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   </td>
                 </tr>
               ) : (
-                filteredOutboxList.map((item, idx) => (
-                  <tr key={item.id || idx}>
+                pagedOutboxList.map((item, idx) => (
+                  <tr key={item.id || idx} className={isMyRefillTask(item, true) ? "prf-row-mine" : undefined}>
                     <td style={{ textAlign: "center" }}>
                       <input
                         type="checkbox"
@@ -900,6 +868,9 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                         : "-"}
                     </td>
                     <td>
+                      <RefillStepCell item={item} isHub />
+                    </td>
+                    <td>
                       <div
                         style={{
                           display: "flex",
@@ -920,6 +891,21 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                           }}
                         >
                           <><Icon name="location" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />Tracking</>
+                        </button>
+                        <button
+                          onClick={() => handlePrintSlip(item)}
+                          title="พิมพ์ใบนัดให้ผู้ป่วย (ไม่มีหมายเลขถุงเลือด)"
+                          style={{
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            background: "#0f766e",
+                            color: "#fff",
+                            border: "none",
+                            fontSize: "11px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <><Icon name="print" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />ใบนัด</>
                         </button>
                         {item.status !== "Dispensed" &&
                         item.status !== "Transfused" ? (
@@ -956,6 +942,13 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               )}
             </tbody>
           </table></div>
+          <RefillPagination
+            page={safeOutboxPage}
+            totalItems={filteredOutboxList.length}
+            pageSize={refillPageSize}
+            onPageChange={setOutboxPage}
+            onPageSizeChange={changeRefillPageSize}
+          />
         </div>
       )}
 
@@ -1088,6 +1081,12 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             </div>
           </div>
 
+          {cardFilter && (
+            <div className="prf-filter-chip">
+              กำลังแสดงเฉพาะ: <b>{REFILL_CARDS.find((c) => c.key === cardFilter)?.label}</b>
+              <button type="button" onClick={() => setCardFilter(null)}>แสดงทั้งหมด</button>
+            </div>
+          )}
           <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
@@ -1099,6 +1098,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 <th style={{ padding: "10px" }}>ชื่อผู้รับบริการ</th>
                 <th style={{ padding: "10px" }}>ส่วนประกอบเลือด</th>
                 <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
+                <th style={{ padding: "10px" }}>ขั้นตอน</th>
                 <th style={{ padding: "10px" }}>สถานะ / แอคชัน</th>
               </tr>
             </thead>
@@ -1106,7 +1106,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               {filteredRefillList.length === 0 ? (
                 <tr>
                   <td
-                    colSpan="9"
+                    colSpan="10"
                     style={{
                       textAlign: "center",
                       padding: "20px",
@@ -1117,8 +1117,8 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   </td>
                 </tr>
               ) : (
-                filteredRefillList.map((item, idx) => (
-                  <tr key={item.id || idx}>
+                pagedRefillList.map((item, idx) => (
+                  <tr key={item.id || idx} className={isMyRefillTask(item, isHubAdmin) ? "prf-row-mine" : undefined}>
                     <td style={{ textAlign: "center" }}>
                       <input
                         type="checkbox"
@@ -1126,7 +1126,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                         onChange={() => toggleSelectRefill(item.id)}
                       />
                     </td>
-                    <td>{idx + 1}</td>
+                    <td>{(safeInboxPage - 1) * refillPageSize + idx + 1}</td>
                     <td>
                       <strong>{item.appointmentDate?.split("T")[0]}</strong>
                     </td>
@@ -1143,6 +1143,9 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                       ถุง)
                     </td>
                     <td>{item.destinationHospitalName}</td>
+                    <td>
+                      <RefillStepCell item={item} isHub={isHubAdmin} />
+                    </td>
                     <td>
                       <div
                         style={{
@@ -1168,7 +1171,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
                         {item.status === "Pending" && (
                           <button
-                            onClick={() => handleAcknowledge(item.id)}
+                            onClick={() => setAckItem(item)}
                             style={{
                               padding: "4px 8px",
                               borderRadius: "4px",
@@ -1181,6 +1184,26 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                             }}
                           >
                             <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รอรับทราบ (กดเพื่อรับทราบ)
+                          </button>
+                        )}
+
+                        {item.status === "Acknowledged" && detailsAvailable && (
+                          <button
+                            onClick={() => setAckItem(item)}
+                            title="เปลี่ยนวันที่จะมารับเลือดที่โรงพยาบาลศูนย์"
+                            style={{
+                              padding: "4px 8px",
+                              borderRadius: "4px",
+                              fontSize: "11px",
+                              fontWeight: "bold",
+                              background: item.pickupOutOfRange ? "#ffedd5" : "#fff",
+                              color: item.pickupOutOfRange ? "#c2410c" : "#334155",
+                              border: `1px solid ${item.pickupOutOfRange ? "#fb923c" : "#cbd5e1"}`,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <Icon name="calendar" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} />
+                            {item.pickupOutOfRange ? "เลื่อนนัด / เปลี่ยนวันรับ" : "เปลี่ยนวันรับ"}
                           </button>
                         )}
 
@@ -1219,6 +1242,13 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               )}
             </tbody>
           </table></div>
+          <RefillPagination
+            page={safeInboxPage}
+            totalItems={filteredRefillList.length}
+            pageSize={refillPageSize}
+            onPageChange={setInboxPage}
+            onPageSizeChange={changeRefillPageSize}
+          />
         </div>
       )}
 
@@ -1289,6 +1319,38 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               />
             </div>
           </div>
+
+          {detailsAvailable && (
+            <div style={{ marginBottom: "15px" }}>
+              <label style={{ fontSize: "13px", fontWeight: "bold" }}>
+                เบอร์โทรผู้ป่วย*:
+              </label>
+              <input
+                type="tel"
+                inputMode="numeric"
+                required
+                maxLength={12}
+                placeholder="เช่น 0812345678"
+                value={formData.patientPhone}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    patientPhone: e.target.value.replace(/[^\d-]/g, ""),
+                  })
+                }
+                style={{
+                  width: "100%",
+                  padding: "8px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  marginTop: "4px",
+                }}
+              />
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "4px" }}>
+                ใช้พิมพ์ในใบนัด และให้ รพ.ปลายทางโทรเลื่อนนัดเมื่อวันรับเลือดอยู่นอกช่วงที่กำหนด
+              </div>
+            </div>
+          )}
 
           <div style={{ marginBottom: "15px" }}>
             <label style={{ fontSize: "13px", fontWeight: "bold" }}>
@@ -1546,6 +1608,15 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             <p style={{ fontSize: "13px", color: "#64748b" }}>
               ผู้ป่วย: <strong>{trackingItem.patientName}</strong> (
               {trackingItem.productCode} หมู่ {trackingItem.bloodType})
+              {trackingItem.patientPhone && (
+                <>
+                  <br />
+                  เบอร์โทรผู้ป่วย:{" "}
+                  <a href={`tel:${trackingItem.patientPhone}`} style={{ color: "#2563eb", fontWeight: "bold" }}>
+                    {formatPhone(trackingItem.patientPhone)}
+                  </a>
+                </>
+              )}
             </p>
 
             <div
@@ -1579,7 +1650,16 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                   {trackingItem.status === "Pending"
                     ? "รอรับทราบ"
                     : "รับทราบเรียบร้อย"}
+                  {trackingItem.acknowledgedBy && (
+                    <> โดย: {trackingItem.acknowledgedBy} ({trackingItem.acknowledgedAt})</>
+                  )}
                 </div>
+                {trackingItem.plannedPickupDate && (
+                  <div style={{ fontSize: "12px", color: trackingItem.pickupOutOfRange ? "#c2410c" : "#64748b" }}>
+                    นัดมารับเลือดที่ HUB: {formatThaiDate(trackingItem.plannedPickupDate)}
+                    {trackingItem.pickupOutOfRange && " (นอกช่วงที่กำหนด — ต้องเลื่อนนัดผู้ป่วย)"}
+                  </div>
+                )}
               </div>
 
               <div
@@ -1935,7 +2015,21 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
         }
       `}</style>
 
+      {ackItem && (
+        <RefillAcknowledgeModal
+          item={ackItem}
+          apiBaseUrl={apiBaseUrl}
+          detailsAvailable={detailsAvailable}
+          onClose={() => setAckItem(null)}
+          onSaved={handleAcknowledgeSaved}
+        />
+      )}
+
       <div id="printable-refill-doc" style={{ display: "none" }}>
+        {printMode === "slip" ? (
+          <RefillAppointmentSlip item={slipItem} issuedBy={slipItem?.createdBy} />
+        ) : (
+        <>
         <div style={{ textAlign: "center", marginBottom: "20px" }}>
           <h2 style={{ margin: "0 0 5px 0" }}>
             ใบนำส่งผู้ป่วยรับบริการเติมเลือด (พขร.)
@@ -2055,6 +2149,8 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
             </p>
           </div>
         </div>
+        </>
+        )}
       </div>
     </div>
   );

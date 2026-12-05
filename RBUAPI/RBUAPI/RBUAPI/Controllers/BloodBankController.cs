@@ -5972,12 +5972,133 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // ============================================================
+        // Patient Refill: ข้อมูลเพิ่มเติม (เบอร์โทรผู้ป่วย / วันที่ รพ.ปลายทางจะมารับเลือด)
+        // เก็บในตาราง patient_refill_details (Scripts/003) — ถ้ายังไม่ได้ติดตั้ง ระบบทำงานแบบเดิม
+        // ============================================================
+        private const string RefillOutOfRangeNotificationType = "PatientRefillOutOfRange";
+
+        private static bool IsRefillDetailsTableMissing(Exception ex)
+        {
+            for (var e = ex; e != null; e = e.InnerException)
+            {
+                if (e is MySqlConnector.MySqlException mysql &&
+                    mysql.ErrorCode == MySqlConnector.MySqlErrorCode.NoSuchTable)
+                    return true;
+            }
+            return false;
+        }
+
+        private async Task<bool> RefillDetailsAvailableAsync()
+        {
+            try
+            {
+                await _context.PatientRefillDetails.AsNoTracking().AnyAsync(d => d.RefillId == -1);
+                return true;
+            }
+            catch (Exception ex) when (IsRefillDetailsTableMissing(ex))
+            {
+                return false;
+            }
+        }
+
+        // คืน null ถ้ายังไม่ได้ติดตั้งตาราง
+        private async Task<Dictionary<int, RBUAPI.Models.PatientRefillDetail>?> LoadRefillDetailsAsync(List<int> refillIds)
+        {
+            try
+            {
+                if (refillIds.Count == 0)
+                {
+                    await _context.PatientRefillDetails.AsNoTracking().AnyAsync(d => d.RefillId == -1);
+                    return new Dictionary<int, RBUAPI.Models.PatientRefillDetail>();
+                }
+                return await _context.PatientRefillDetails.AsNoTracking()
+                    .Where(d => refillIds.Contains(d.RefillId))
+                    .ToDictionaryAsync(d => d.RefillId);
+            }
+            catch (Exception ex) when (IsRefillDetailsTableMissing(ex))
+            {
+                return null;
+            }
+        }
+
+        // เบอร์โทร: เก็บเฉพาะตัวเลข 9-10 หลัก (เบอร์บ้าน 9 หลัก / มือถือ 10 หลัก)
+        private static string? NormalizeRefillPhone(string? phone)
+        {
+            if (string.IsNullOrWhiteSpace(phone)) return null;
+            var digits = new string(phone.Where(char.IsDigit).ToArray());
+            return digits.Length is >= 9 and <= 10 ? digits : "";
+        }
+
+        private async Task<string> CurrentUserDisplayNameAsync()
+        {
+            if (!CurrentUserId.HasValue) return "ไม่ทราบชื่อผู้ใช้";
+            var user = await _context.Users.AsNoTracking()
+                .Where(u => u.Id == CurrentUserId.Value)
+                .Select(u => new { u.FirstName, u.LastName, u.Username })
+                .FirstOrDefaultAsync();
+            if (user == null) return "ไม่ทราบชื่อผู้ใช้";
+            var name = $"{user.FirstName} {user.LastName}".Trim();
+            return string.IsNullOrEmpty(name) ? user.Username : name;
+        }
+
+        private static object BuildRefillItem(RBUAPI.Models.PatientRefill r, Dictionary<int, string> hospitals,
+            Dictionary<int, RBUAPI.Models.PatientRefillDetail>? details, string unknownHospitalName)
+        {
+            // วันที่ส่งเป็น ค.ศ. เสมอ (ไม่ขึ้นกับ culture ของเครื่องเซิร์ฟเวอร์) ให้หน้าบ้านเทียบกับช่องเลือกวันที่ได้ถูกต้อง
+            RBUAPI.Models.PatientRefillDetail? d = null;
+            details?.TryGetValue(r.Id, out d);
+            return new
+            {
+                id = r.Id,
+                refillNumber = r.RefillNumber,
+                patientIdCard = r.PatientIdCard,
+                patientName = r.PatientName,
+                hn = r.Hn,
+                bloodType = r.BloodType,
+                productCode = r.ProductCode,
+                amount = r.Amount,
+                bagNumbers = r.BagNumbers,
+                destinationHospitalId = r.DestinationHospitalId,
+                destinationHospitalName = hospitals.TryGetValue(r.DestinationHospitalId, out var hn) ? hn : unknownHospitalName,
+                appointmentDate = r.AppointmentDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                pickupStartDate = r.PickupStartDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                pickupEndDate = r.PickupEndDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                dispensedDate = r.DispensedDate.HasValue ? r.DispensedDate.Value.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : null,
+                dispensedBy = r.DispensedBy,
+                transfusedDate = r.TransfusedDate.HasValue ? r.TransfusedDate.Value.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) : null,
+                transfusedBy = r.TransfusedBy,
+                status = r.Status,
+                createdBy = r.CreatedBy,
+                createdAt = r.CreatedAt,
+                patientPhone = d?.PatientPhone,
+                plannedPickupDate = d?.PlannedPickupDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                pickupOutOfRange = d?.PickupOutOfRange ?? false,
+                acknowledgedBy = d?.AcknowledgedByName,
+                acknowledgedAt = d?.AcknowledgedAt?.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+            };
+        }
+
         [HttpPost("patient-refill/create")]
         public async Task<IActionResult> CreatePatientRefill([FromBody] PatientRefillDto model)
         {
-            if (model == null || string.IsNullOrEmpty(model.PatientIdCard))
+            // สร้างรายการส่งต่อได้เฉพาะ HUB (หน้าบ้านตรวจอยู่แล้ว ตรวจซ้ำที่หลังบ้าน)
+            if (!IsHubAdmin) return ForbiddenScope();
+
+            if (model == null || string.IsNullOrEmpty(model.PatientIdCard) || string.IsNullOrWhiteSpace(model.PatientName))
                 return BadRequest(new { success = false, message = "กรุณากรอกข้อมูลผู้ป่วยให้ครบถ้วน" });
 
+            var detailsAvailable = await RefillDetailsAvailableAsync();
+            var phone = NormalizeRefillPhone(model.PatientPhone);
+            if (detailsAvailable)
+            {
+                if (phone == null)
+                    return BadRequest(new { success = false, message = "กรุณากรอกเบอร์โทรผู้ป่วย" });
+                if (phone == "")
+                    return BadRequest(new { success = false, message = "เบอร์โทรผู้ป่วยต้องเป็นตัวเลข 9-10 หลัก" });
+            }
+
+            await using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
                 var refillItem = new RBUAPI.Models.PatientRefill
@@ -6002,16 +6123,30 @@ namespace CrBloodBank.Api.Controllers
                 _context.PatientRefills.Add(refillItem);
                 await _context.SaveChangesAsync();
 
+                if (detailsAvailable)
+                {
+                    _context.PatientRefillDetails.Add(new RBUAPI.Models.PatientRefillDetail
+                    {
+                        RefillId = refillItem.Id,
+                        PatientPhone = phone,
+                        CreatedAt = DateTime.Now
+                    });
+                    await _context.SaveChangesAsync();
+                }
+
+                await transaction.CommitAsync();
+
                 // แจ้งโรงพยาบาลปลายทาง (กระดิ่ง + Push ไม่มีข้อมูลผู้ป่วย) หลังบันทึกสำเร็จ
                 // ข้อผิดพลาดของการแจ้งเตือนไม่ทำให้การบันทึกรายการล้ม
                 var refillAlerts = HttpContext.RequestServices
                     .GetRequiredService<CrBloodBank.Api.Services.PatientRefillAlertService>();
                 await refillAlerts.NotifyNewRefillAsync(refillItem);
 
-                return Ok(new { success = true, message = "✅ บันทึกและส่งข้อมูลการส่งต่อผู้ป่วยสำเร็จ!" });
+                return Ok(new { success = true, id = refillItem.Id, message = "✅ บันทึกและส่งข้อมูลการส่งต่อผู้ป่วยสำเร็จ!" });
             }
             catch (Exception ex)
             {
+                await transaction.RollbackAsync();
                 return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการบันทึกข้อมูล", error = ex.Message });
             }
         }
@@ -6035,12 +6170,19 @@ namespace CrBloodBank.Api.Controllers
         [HttpGet("patient-refill/inbox/{hospitalId}")]
         public async Task<IActionResult> GetPatientRefillInbox(int hospitalId)
         {
+            // ผู้ใช้ที่ไม่ใช่ HUB เห็นเฉพาะรายการของโรงพยาบาลตนเอง (ไม่ใช้ id จาก URL)
+            if (!IsHubAdmin)
+            {
+                if (!CurrentHospitalId.HasValue) return ForbiddenScope();
+                hospitalId = CurrentHospitalId.Value;
+            }
+
             try
             {
                 // ตรวจ deadline โดยไม่เปลี่ยน Status หรือ Flow ของ Patient Refill
                 await CreatePatientRefillDeadlineNotificationsAsync(hospitalId);
 
-                var query = _context.PatientRefills.AsQueryable();
+                var query = _context.PatientRefills.AsNoTracking().AsQueryable();
 
                 if (hospitalId > 0)
                 {
@@ -6049,36 +6191,17 @@ namespace CrBloodBank.Api.Controllers
 
                 var items = await query.OrderBy(r => r.AppointmentDate).ToListAsync();
                 int unreadCount = items.Count(r => r.Status == "Pending");
-                var hospitals = await _context.Hospitals.ToDictionaryAsync(h => h.id, h => h.name);
+                var hospitals = await _context.Hospitals.AsNoTracking().ToDictionaryAsync(h => h.id, h => h.name);
+                var details = await LoadRefillDetailsAsync(items.Select(r => r.Id).ToList());
 
-                var resultList = items.Select(r => new
-                {
-                    id = r.Id,
-                    refillNumber = r.RefillNumber,
-                    patientIdCard = r.PatientIdCard,
-                    patientName = r.PatientName,
-                    hn = r.Hn,
-                    bloodType = r.BloodType,
-                    productCode = r.ProductCode,
-                    amount = r.Amount,
-                    bagNumbers = r.BagNumbers,
-                    destinationHospitalId = r.DestinationHospitalId,
-                    destinationHospitalName = hospitals.ContainsKey(r.DestinationHospitalId) ? hospitals[r.DestinationHospitalId] : $"รพ. รหัส #{r.DestinationHospitalId}",
-                    appointmentDate = r.AppointmentDate.ToString("yyyy-MM-dd"),
-                    pickupStartDate = r.PickupStartDate.ToString("yyyy-MM-dd"),
-                    pickupEndDate = r.PickupEndDate.ToString("yyyy-MM-dd"),
-                    dispensedDate = r.DispensedDate.HasValue ? r.DispensedDate.Value.ToString("yyyy-MM-dd") : null,
-                    dispensedBy = r.DispensedBy,
-                    transfusedDate = r.TransfusedDate.HasValue ? r.TransfusedDate.Value.ToString("yyyy-MM-dd") : null,
-                    transfusedBy = r.TransfusedBy,
-                    status = r.Status,
-                    createdBy = r.CreatedBy,
-                    createdAt = r.CreatedAt
-                }).ToList();
+                var resultList = items
+                    .Select(r => BuildRefillItem(r, hospitals, details, $"รพ. รหัส #{r.DestinationHospitalId}"))
+                    .ToList();
 
                 return Ok(new
                 {
                     unreadCount = unreadCount,
+                    detailsAvailable = details != null,
                     items = resultList
                 });
             }
@@ -6088,18 +6211,105 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // รพ.ปลายทางรับทราบ พร้อมแจ้งวันที่จะมารับเลือดที่ HUB
+        // - วันที่อยู่นอกช่วง pickup_start_date - pickup_end_date: บันทึกได้ แต่ติดป้ายต้องเลื่อนนัด แจ้ง HUB
+        //   และส่งเบอร์โทรผู้ป่วยกลับไปให้ รพ.ปลายทางโทรเลื่อนนัด
+        // - กดซ้ำได้ระหว่างยังไม่จ่ายเลือด (เปลี่ยนวันที่รับ)
         [HttpPost("patient-refill/acknowledge/{id}")]
-        public async Task<IActionResult> AcknowledgePatientRefill(int id)
+        public async Task<IActionResult> AcknowledgePatientRefill(int id, [FromBody] AcknowledgeRefillDto? dto)
         {
             try
             {
                 var refill = await _context.PatientRefills.FindAsync(id);
                 if (refill == null) return NotFound(new { success = false, message = "ไม่พบรายการส่งต่อนี้ในระบบ" });
+                if (!CanAccessHospital(refill.DestinationHospitalId)) return ForbiddenScope();
+                if (refill.Status != "Pending" && refill.Status != "Acknowledged")
+                    return BadRequest(new { success = false, message = "รายการนี้จ่ายเลือดแล้ว ไม่สามารถรับทราบหรือเปลี่ยนวันที่รับได้" });
 
+                var detailsAvailable = await RefillDetailsAvailableAsync();
+                if (!detailsAvailable)
+                {
+                    // ยังไม่ได้ติดตั้งตาราง: ทำงานแบบเดิม
+                    refill.Status = "Acknowledged";
+                    await _context.SaveChangesAsync();
+                    return Ok(new { success = true, outOfRange = false, message = "✅ รับทราบรายการส่งต่อผู้ป่วยเรียบร้อยแล้ว" });
+                }
+
+                if (dto == null || string.IsNullOrWhiteSpace(dto.PlannedPickupDate) ||
+                    !DateTime.TryParseExact(dto.PlannedPickupDate.Trim(), "yyyy-MM-dd",
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.None, out var plannedDate))
+                    return BadRequest(new { success = false, message = "กรุณาระบุวันที่จะมารับเลือดที่โรงพยาบาลศูนย์" });
+
+                var outOfRange = plannedDate.Date < refill.PickupStartDate.Date || plannedDate.Date > refill.PickupEndDate.Date;
+                var userName = await CurrentUserDisplayNameAsync();
+
+                var detail = await _context.PatientRefillDetails.FirstOrDefaultAsync(d => d.RefillId == refill.Id);
+                if (detail == null)
+                {
+                    detail = new RBUAPI.Models.PatientRefillDetail { RefillId = refill.Id, CreatedAt = DateTime.Now };
+                    _context.PatientRefillDetails.Add(detail);
+                }
+                var previousDate = detail.PlannedPickupDate;
+                detail.PlannedPickupDate = plannedDate.Date;
+                detail.PickupOutOfRange = outOfRange;
+                detail.AcknowledgedByUserId = CurrentUserId;
+                detail.AcknowledgedByName = userName;
+                detail.AcknowledgedAt = DateTime.Now;
                 refill.Status = "Acknowledged";
                 await _context.SaveChangesAsync();
 
-                return Ok(new { success = true, message = "✅ รับทราบรายการส่งต่อผู้ป่วยเรียบร้อยแล้ว" });
+                // แจ้ง HUB เมื่อวันที่รับอยู่นอกช่วง (ไม่ใส่ข้อมูลผู้ป่วยในข้อความ)
+                if (outOfRange && (!previousDate.HasValue || previousDate.Value.Date != plannedDate.Date))
+                {
+                    try
+                    {
+                        var hospitalName = await _context.Hospitals.AsNoTracking()
+                            .Where(h => h.id == refill.DestinationHospitalId)
+                            .Select(h => h.name).FirstOrDefaultAsync() ?? $"รพ. รหัส #{refill.DestinationHospitalId}";
+                        var hubUserIds = await _context.Users.AsNoTracking()
+                            .Where(u => u.Role == "HUB_ADMIN")
+                            .Select(u => u.Id).ToListAsync();
+                        const string title = "📅 รพ.ปลายทางแจ้งวันรับเลือดนอกช่วงที่กำหนด";
+                        var message = $"รายการเติมเลือด #{refill.Id}: {hospitalName} แจ้งมารับเลือดวันที่ {plannedDate:dd/MM/yyyy} " +
+                                      $"ซึ่งอยู่นอกช่วงที่กำหนด ({refill.PickupStartDate:dd/MM/yyyy} - {refill.PickupEndDate:dd/MM/yyyy}) " +
+                                      "รพ.ปลายทางได้รับแจ้งให้โทรเลื่อนนัดผู้ป่วยแล้ว";
+                        foreach (var uid in hubUserIds)
+                        {
+                            _context.Notifications.Add(new Notification
+                            {
+                                UserId = uid,
+                                ReferenceType = "PatientRefill",
+                                ReferenceId = refill.Id,
+                                Title = title,
+                                Message = message,
+                                Type = RefillOutOfRangeNotificationType,
+                                IsRead = false,
+                                CreatedAt = DateTime.Now
+                            });
+                        }
+                        await _context.SaveChangesAsync();
+                        await FirePushToUsersAsync(hubUserIds, title,
+                            "มีรายการเติมเลือดที่ รพ.ปลายทางแจ้งวันรับนอกช่วงที่กำหนด กรุณาเข้าสู่ระบบ CRHRBU เพื่อตรวจสอบ", "./");
+                    }
+                    catch (Exception notifyEx)
+                    {
+                        _logger.LogWarning(notifyEx, "Patient refill: แจ้ง HUB วันรับนอกช่วงไม่สำเร็จ | RefillId: {RefillId}", refill.Id);
+                    }
+                }
+
+                return Ok(new
+                {
+                    success = true,
+                    outOfRange,
+                    plannedPickupDate = plannedDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    pickupStartDate = refill.PickupStartDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    pickupEndDate = refill.PickupEndDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
+                    patientPhone = outOfRange ? detail.PatientPhone : null,
+                    message = outOfRange
+                        ? "⚠️ บันทึกแล้ว แต่วันที่รับเลือดอยู่นอกช่วงที่กำหนด กรุณาโทรเลื่อนนัดผู้ป่วย"
+                        : "✅ รับทราบรายการและบันทึกวันที่รับเลือดเรียบร้อยแล้ว"
+                });
             }
             catch (Exception ex)
             {
@@ -6110,9 +6320,16 @@ namespace CrBloodBank.Api.Controllers
         [HttpPost("patient-refill/dispense/{id}")]
         public async Task<IActionResult> DispensePatientRefill(int id, [FromBody] DispenseRefillDto dto)
         {
+            // จ่ายเลือดได้เฉพาะ HUB และเฉพาะรายการที่ยังไม่จ่าย
+            if (!IsHubAdmin) return ForbiddenScope();
+
             var item = await _context.PatientRefills.FindAsync(id);
             if (item == null)
                 return NotFound(new { message = "ไม่พบรายการเติมเลือดผู้ป่วยนี้" });
+            if (item.Status == "Dispensed" || item.Status == "Transfused")
+                return BadRequest(new { success = false, message = "รายการนี้บันทึกจ่ายเลือดไปแล้ว" });
+            if (dto == null || string.IsNullOrWhiteSpace(dto.BagNumbers))
+                return BadRequest(new { success = false, message = "กรุณาระบุหมายเลขถุงเลือด" });
 
             item.BagNumbers = dto.BagNumbers;
             item.DispensedDate = dto.DispensedDate ?? DateTime.Now;
@@ -6126,42 +6343,23 @@ namespace CrBloodBank.Api.Controllers
         [HttpGet("patient-refill/outbox/{hospitalId}")]
         public async Task<IActionResult> GetOutboxRefillList(int hospitalId)
         {
+            // รายการส่งออกทั้งหมด (มีข้อมูลผู้ป่วยทุกโรงพยาบาล) — เฉพาะ HUB
+            if (!IsHubAdmin) return ForbiddenScope();
+
             try
             {
-                var items = await _context.PatientRefills
+                var items = await _context.PatientRefills.AsNoTracking()
                     .OrderByDescending(x => x.CreatedAt)
                     .ToListAsync();
 
-                var hospitals = await _context.Hospitals.ToDictionaryAsync(h => h.id, h => h.name);
+                var hospitals = await _context.Hospitals.AsNoTracking().ToDictionaryAsync(h => h.id, h => h.name);
+                var details = await LoadRefillDetailsAsync(items.Select(x => x.Id).ToList());
 
-                var result = items.Select(x => new
-                {
-                    x.Id,
-                    x.RefillNumber,
-                    x.PatientIdCard,
-                    x.PatientName,
-                    x.Hn,
-                    x.BloodType,
-                    x.ProductCode,
-                    x.Amount,
-                    x.BagNumbers,
-                    x.DestinationHospitalId,
-                    DestinationHospitalName = hospitals.ContainsKey(x.DestinationHospitalId)
-                                                ? hospitals[x.DestinationHospitalId]
-                                                : "โรงพยาบาลเครือข่าย",
-                    AppointmentDate = x.AppointmentDate.ToString("yyyy-MM-dd"),
-                    PickupStartDate = x.PickupStartDate.ToString("yyyy-MM-dd"),
-                    PickupEndDate = x.PickupEndDate.ToString("yyyy-MM-dd"),
-                    DispensedDate = x.DispensedDate.HasValue ? x.DispensedDate.Value.ToString("yyyy-MM-dd") : null,
-                    x.DispensedBy,
-                    TransfusedDate = x.TransfusedDate.HasValue ? x.TransfusedDate.Value.ToString("yyyy-MM-dd") : null,
-                    x.TransfusedBy,
-                    x.Status,
-                    x.CreatedBy,
-                    x.CreatedAt
-                });
+                var result = items
+                    .Select(x => BuildRefillItem(x, hospitals, details, "โรงพยาบาลเครือข่าย"))
+                    .ToList();
 
-                return Ok(new { items = result });
+                return Ok(new { detailsAvailable = details != null, items = result });
             }
             catch (Exception ex)
             {
@@ -6214,10 +6412,14 @@ namespace CrBloodBank.Api.Controllers
         {
             var item = await _context.PatientRefills.FindAsync(id);
             if (item == null) return NotFound(new { message = "ไม่พบข้อมูล" });
+            // บันทึกให้เลือดได้เฉพาะ รพ.ปลายทางของรายการ (หรือ HUB) และต้องจ่ายเลือดแล้ว
+            if (!CanAccessHospital(item.DestinationHospitalId)) return ForbiddenScope();
+            if (item.Status != "Dispensed")
+                return BadRequest(new { success = false, message = "บันทึกการให้เลือดได้เฉพาะรายการที่โรงพยาบาลศูนย์จ่ายเลือดแล้ว" });
 
             item.Status = "Transfused";
-            item.TransfusedDate = dto.TransfusedDate ?? DateTime.Now;
-            item.TransfusedBy = dto.TransfusedBy ?? "Community Staff";
+            item.TransfusedDate = dto?.TransfusedDate ?? DateTime.Now;
+            item.TransfusedBy = dto?.TransfusedBy ?? "Community Staff";
 
             await _context.SaveChangesAsync();
             return Ok(new { success = true, message = "บันทึกการให้เลือดผู้ป่วยสำเร็จ" });
@@ -7258,6 +7460,7 @@ namespace CrBloodBank.Api.Controllers
             public string? ProductCode { get; set; }
             public int Amount { get; set; } = 1;
             public string? BagNumbers { get; set; }
+            public string? PatientPhone { get; set; }
             public int DestinationHospitalId { get; set; }
             public DateTime AppointmentDate { get; set; }
             public DateTime PickupStartDate { get; set; }
@@ -7270,6 +7473,12 @@ namespace CrBloodBank.Api.Controllers
             public string BagNumbers { get; set; }
             public DateTime DispensedDate { get; set; }
             public string DispensedBy { get; set; }
+        }
+
+        public class AcknowledgeRefillDto
+        {
+            // yyyy-MM-dd
+            public string? PlannedPickupDate { get; set; }
         }
 
         public class TransfuseDto
