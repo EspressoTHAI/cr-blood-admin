@@ -1,0 +1,13 @@
+{
+  "productionApiBaseUrl": "https://www.crhospital.org/crhrbu-api",
+  "archiveFormat": "7z",
+  "outputRoot": "D:\\KAI\\CRHRBU_Dev\\releases",
+  "backendProject": "RBUAPI\\RBUAPI\\RBUAPI\\RBUAPI.csproj",
+  "publishProfile": "FolderProfile",
+  "sqlFolder": "RBUAPI\\RBUAPI\\RBUAPI\\Scripts",
+  "sqlAlreadyAppliedBeforeFirstRelease": [
+    "001_create_push_subscriptions.sql",
+    "002_create_blood_sources.sql"
+  ],
+  "releaseTagPrefix": "release/"
+}
