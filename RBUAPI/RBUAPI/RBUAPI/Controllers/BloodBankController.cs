@@ -6651,7 +6651,11 @@ namespace CrBloodBank.Api.Controllers
                         : (row.user.FirstName + " " + row.user.LastName).Trim(),
                     oldStatus = row.history.OldStatus,
                     newStatus = row.history.NewStatus,
-                    remarks = row.history.Remarks
+                    // ประวัติการใช้เลือดเก็บ HN / ชื่อผู้ป่วยในหมายเหตุ จึงไม่ส่งออกในรายงาน
+                    remarks = row.history.ActionType == "Transfuse" || row.history.ActionType == "TransfuseCorrection"
+                        || row.history.ActionType == "TransfuseUndo" || row.history.ActionType == "TransfuseUndone"
+                        ? null
+                        : row.history.Remarks
                 })
                 .ToListAsync();
 

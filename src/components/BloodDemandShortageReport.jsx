@@ -18,6 +18,7 @@ const eventLabel = {
   Approved: "อนุมัติครบ",
   Outstanding: "อนุมัติบางส่วน / มีจำนวนค้างอนุมัติ",
   Shipping: "จัดส่ง",
+  ShippingUndo: "ยกเลิกการส่งขนส่ง",
   ApproveAllocation: "อนุมัติจัดสรรถุง",
   ApproveOutstandingAllocation: "อนุมัติจัดสรรส่วนที่ค้าง",
   Receive: "รับเลือด",

@@ -21,6 +21,14 @@ const eventLabels = {
   ExchangeMatched: "จับคู่แลกเปลี่ยนเลือด",
   ExchangePostCancelled: "ยกเลิกประกาศแลกเปลี่ยน",
   ExchangePostEdited: "แก้ไขรายการแลกเปลี่ยน",
+  ExchangePostEdit: "แก้ไขประกาศแลกเปลี่ยน",
+  ShippingUndo: "ยกเลิกการส่งขนส่ง",
+  BagReplaceOut: "เปลี่ยนถุงออกจากใบคำขอ",
+  BagRemove: "เอาถุงออกจากใบคำขอ",
+  IntakeCorrection: "แก้ไขข้อมูลรับเข้าคลัง",
+  TransfuseCorrection: "แก้ไขบันทึกการใช้เลือด",
+  TransfuseUndo: "ยกเลิกการบันทึกใช้เลือด",
+  TransfuseUndone: "บันทึกใช้เลือด (ถูกยกเลิก)",
 };
 
 function Value({ label, value }) {

@@ -487,7 +487,7 @@ namespace CrBloodBank.Api.Controllers
                 description = row.Description
             }).ToList();
 
-            var actionTypes = new[] { "ApproveAllocation", "ApproveOutstandingAllocation", "Shipping", "Receive", "Transfuse" };
+            var actionTypes = new[] { "ApproveAllocation", "ApproveOutstandingAllocation", "Shipping", "ShippingUndo", "Receive", "Transfuse" };
             var linkedHistoryQuery = from history in _context.BloodUnitHistories.AsNoTracking()
                                      join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
                                      join request in _context.BloodRequests.AsNoTracking() on unit.BloodRequestId equals request.Id
@@ -540,7 +540,7 @@ namespace CrBloodBank.Api.Controllers
                 row.NewStatus,
                 row.LocationId
             }).ToList();
-            var approvalShippingEvents = unitEvents.Where(row => row.eventType == "ApproveAllocation" || row.eventType == "ApproveOutstandingAllocation" || row.eventType == "Shipping").ToList();
+            var approvalShippingEvents = unitEvents.Where(row => row.eventType == "ApproveAllocation" || row.eventType == "ApproveOutstandingAllocation" || row.eventType == "Shipping" || row.eventType == "ShippingUndo").ToList();
             var receiveTransfuseEvents = unitEvents.Where(row => row.eventType == "Receive" || row.eventType == "Transfuse").ToList();
 
             return Ok(new
@@ -666,7 +666,9 @@ namespace CrBloodBank.Api.Controllers
             var shippingAtByRequest = from history in _context.BloodUnitHistories.AsNoTracking()
                                       join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
                                       join request in requestQuery on unit.BloodRequestId equals (int?)request.Id
+                                      // ไม่นับการส่งที่ถูกยกเลิกภายหลัง (มี ShippingUndo ของถุงเดียวกันบันทึกตามหลัง)
                                       where history.ActionType == "Shipping"
+                                         && !_context.BloodUnitHistories.Any(undo => undo.BloodUnitId == history.BloodUnitId && undo.ActionType == "ShippingUndo" && undo.Id > history.Id)
                                       group history by request.Id into shippingGroup
                                       select new { RequestId = shippingGroup.Key, EventAt = shippingGroup.Min(history => history.CreatedAt) };
 
@@ -818,6 +820,8 @@ namespace CrBloodBank.Api.Controllers
             var pendingUnitTimes = await (from history in _context.BloodUnitHistories.AsNoTracking()
                                           join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
                                           where unit.BloodRequestId.HasValue && pendingIds.Contains(unit.BloodRequestId.Value)
+                                             // ตัดประวัติการส่งที่ถูกยกเลิก เพื่อให้ "ส่งถุงแรก" เป็นการส่งที่ยังมีผล
+                                             && !(history.ActionType == "Shipping" && !_context.BloodUnitHistories.Any(undo => undo.BloodUnitId == history.BloodUnitId && undo.ActionType == "ShippingUndo" && undo.Id > history.Id))
                                           group history by unit.BloodRequestId!.Value into unitGroup
                                           select new
                                           {
@@ -937,6 +941,8 @@ namespace CrBloodBank.Api.Controllers
             var pageUnitTimes = await (from history in _context.BloodUnitHistories.AsNoTracking()
                                        join unit in _context.BloodUnits.AsNoTracking() on history.BloodUnitId equals unit.Id
                                        where unit.BloodRequestId.HasValue && pageRequestIds.Contains(unit.BloodRequestId.Value)
+                                          // ตัดประวัติการส่งที่ถูกยกเลิก เพื่อให้ "ส่งถุงแรก" เป็นการส่งที่ยังมีผล
+                                          && !(history.ActionType == "Shipping" && !_context.BloodUnitHistories.Any(undo => undo.BloodUnitId == history.BloodUnitId && undo.ActionType == "ShippingUndo" && undo.Id > history.Id))
                                        group history by unit.BloodRequestId!.Value into unitGroup
                                        select new
                                        {
@@ -1252,7 +1258,8 @@ namespace CrBloodBank.Api.Controllers
                     newStatus = row.NewStatus,
                     hospitalId = row.LocationId,
                     row.UserId,
-                    remarks = row.ActionType == "Transfuse" ? null : row.Remarks
+                    // ประวัติการใช้เลือดทุกแบบเก็บ HN / ชื่อผู้ป่วยในหมายเหตุ จึงไม่ส่งออกในรายงาน
+                    remarks = TransfuseRemarkActionTypes.Contains(row.ActionType) ? null : row.Remarks
                 })
                 .Take(2001)
                 .ToListAsync(cancellationToken);
@@ -1306,7 +1313,7 @@ namespace CrBloodBank.Api.Controllers
                     row.remarks
                 }),
                 historyTruncated,
-                limitations = new[] { "Timeline แสดงเฉพาะ BloodUnitHistory ที่บันทึกจริง เรียงตาม CreatedAt และ Id", "ไม่พบวันที่เก็บเลือดใน BloodUnit Model จึงไม่แสดง Collection Date", "ไม่แสดง PatientId และซ่อนหมายเหตุของ Transfuse เพราะ Workflow เดิมบันทึก HN และชื่อผู้ป่วยในช่อง Remarks", "Last Updated หมายถึงเวลาของประวัติล่าสุดที่มี ไม่ใช่เวลาแก้ไข BloodUnit" }
+                limitations = new[] { "Timeline แสดงเฉพาะ BloodUnitHistory ที่บันทึกจริง เรียงตาม CreatedAt และ Id", "ไม่พบวันที่เก็บเลือดใน BloodUnit Model จึงไม่แสดง Collection Date", "ไม่แสดง PatientId และซ่อนหมายเหตุของการใช้เลือด (Transfuse, การแก้ไขและการยกเลิกบันทึกใช้) เพราะบันทึก HN และชื่อผู้ป่วยในช่อง Remarks", "การส่งขนส่งที่ถูกยกเลิกยังแสดงใน Timeline ตามที่เกิดขึ้นจริง ตามด้วยเหตุการณ์ยกเลิกการส่งขนส่ง", "Last Updated หมายถึงเวลาของประวัติล่าสุดที่มี ไม่ใช่เวลาแก้ไข BloodUnit" }
             });
         }
 
@@ -1364,8 +1371,10 @@ namespace CrBloodBank.Api.Controllers
                         && history.CreatedAt >= firstApprovalAt)
                     .OrderBy(history => history.CreatedAt).ThenBy(history => history.Id)
                     .Select(history => new { history.CreatedAt, history.LocationId }).FirstOrDefault()
+                // ไม่นับการส่งที่ถูกยกเลิกภายหลัง (ถุงกลับไปอยู่ HUB แล้ว ไม่ใช่ "ส่งแล้ว ยังไม่รับ")
                 let shipping = histories.Where(history => history.BloodUnitId == unit.Id && history.ActionType == "Shipping"
-                        && history.CreatedAt >= firstApprovalAt)
+                        && history.CreatedAt >= firstApprovalAt
+                        && !histories.Any(undo => undo.BloodUnitId == history.BloodUnitId && undo.ActionType == "ShippingUndo" && undo.Id > history.Id))
                     .OrderBy(history => history.CreatedAt).ThenBy(history => history.Id)
                     .Select(history => new { history.CreatedAt, history.LocationId }).FirstOrDefault()
                 let latestAction = histories.Where(history => history.BloodUnitId == unit.Id)
@@ -2254,6 +2263,8 @@ namespace CrBloodBank.Api.Controllers
         // - ยอดคงคลังปัจจุบัน: hospital_blood_stocks แยกตาม source
         // ============================================================
         private const string BagIntakeRemarkPrefix = "สแกนรับถุงโลหิตเข้าคลังเรียบร้อย";
+        // ประวัติที่หมายเหตุมี HN / ชื่อผู้ป่วย (ห้ามแสดงในรายงาน)
+        private static readonly string[] TransfuseRemarkActionTypes = { "Transfuse", "TransfuseCorrection", "TransfuseUndo", "TransfuseUndone" };
 
         private static readonly Dictionary<string, string> SourceTypeLabels = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -2324,6 +2335,10 @@ namespace CrBloodBank.Api.Controllers
                       && !_context.BloodUnitHistories.Any(shipping => shipping.BloodUnitId == history.BloodUnitId
                             && shipping.ActionType == "Shipping"
                             && shipping.CreatedAt <= history.CreatedAt)
+                      // ไม่นับถุงที่รับจากการแลกเปลี่ยนระหว่างโรงพยาบาล (เป็นการโอน ไม่ใช่รับเข้าใหม่จากแหล่งที่มา)
+                      && !_context.BloodUnitHistories.Any(exchange => exchange.BloodUnitId == history.BloodUnitId
+                            && exchange.ActionType == "ExchangeMatched"
+                            && exchange.Id < history.Id)
                 select new
                 {
                     history.Id,
