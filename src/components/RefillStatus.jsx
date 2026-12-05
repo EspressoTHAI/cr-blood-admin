@@ -50,7 +50,7 @@ export function RefillStepCell({ item, isHub }) {
         })}
       </div>
       <div className={`prf-step-next${stage.step === 4 ? " prf-step-finished" : ""}`}>
-        {stage.step < 4 && <span className="prf-step-label">ขั้นต่อไป:</span>} {stage.next}
+        {stage.next}
       </div>
       <div className="prf-step-flags">
         {mine && stage.step < 4 && <span className="prf-flag prf-flag-mine">งานของเรา</span>}

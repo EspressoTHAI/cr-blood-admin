@@ -60,8 +60,22 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   const [printRequest, setPrintRequest] = useState(0);
   useEffect(() => {
     if (printRequest === 0) return undefined;
-    const timer = window.setTimeout(() => window.print(), 50);
-    return () => window.clearTimeout(timer);
+    let cancelled = false;
+    // ฟอนต์ TH Sarabun New ถูกใช้เฉพาะตอนพิมพ์ เบราว์เซอร์จึงยังไม่โหลดไว้
+    // ต้องโหลดให้เสร็จก่อนเปิดหน้าต่างพิมพ์ ไม่เช่นนั้นครั้งแรกจะได้ฟอนต์สำรอง (รอไม่เกิน 2 วินาที)
+    const loadPrintFonts = document.fonts?.load
+      ? Promise.all([
+          document.fonts.load('16pt "TH Sarabun New"', "ก"),
+          document.fonts.load('bold 16pt "TH Sarabun New"', "ก"),
+        ]).catch(() => null)
+      : Promise.resolve();
+    const timeout = new Promise((resolve) => window.setTimeout(resolve, 2000));
+    Promise.race([loadPrintFonts, timeout]).then(() => {
+      if (!cancelled) window.setTimeout(() => window.print(), 50);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [printRequest]);
 
   // Check สิทธิ์ว่าเป็น HUB_ADMIN หรือไม่
@@ -420,81 +434,11 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
     setPrintRequest((n) => n + 1);
   };
 
-  // Helper สำหรับแปลงสีป้ายสถานะ
-  const renderStatusBadge = (status) => {
-    switch (status) {
-      case "Pending":
-        return (
-          <span
-            style={{
-              padding: "4px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: "bold",
-              background: "#fef3c7",
-              color: "#d97706",
-            }}
-          >
-            <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รอรับทราบ
-          </span>
-        );
-      case "Acknowledged":
-        return (
-          <span
-            style={{
-              padding: "4px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: "bold",
-              background: "#e0f2fe",
-              color: "#0369a1",
-            }}
-          >
-            <Icon name="inbox" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รับทราบแล้ว
-          </span>
-        );
-      case "Dispensed":
-        return (
-          <span
-            style={{
-              padding: "4px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: "bold",
-              background: "#dbeafe",
-              color: "#1e40af",
-            }}
-          >
-            <Icon name="deliveryTruck" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> จ่ายเลือดแล้ว
-          </span>
-        );
-      case "Transfused":
-        return (
-          <span
-            style={{
-              padding: "4px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: "bold",
-              background: "#dcfce7",
-              color: "#15803d",
-            }}
-          >
-            <Icon name="syringe" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> ให้เลือดสำเร็จ
-          </span>
-        );
-      default:
-        return <span>{status}</span>;
-    }
-  };
-
   return (
     <div className="tab-core patient-refill-responsive" style={{ padding: "20px" }}>
       {/* CSS สำหรับการพิมพ์ A4 แนวนอน + บังคับใช้ฟอนต์ราชการ */}
       <style>
         {`
-          @import url('https://fonts.googleapis.com/css2?family=TH+Sarabun+New:wght@400;700&display=swap');
-
           @media print {
             @page {
               size: ${printMode === "slip" ? "A5 portrait" : "A4 landscape"};
@@ -797,7 +741,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               <button type="button" onClick={() => setCardFilter(null)}>แสดงทั้งหมด</button>
             </div>
           )}
-          <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
+          <div className="patient-refill-table-scroll"><table className="modern-white-table prf-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th style={{ padding: "10px" }}>เลือก</th>
@@ -805,17 +749,16 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                 <th style={{ padding: "10px" }}>ชื่อผู้ป่วย / เลขบัตร</th>
                 <th style={{ padding: "10px" }}>ส่วนประกอบเลือด</th>
                 <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
-                <th style={{ padding: "10px" }}>เลขถุงเลือด</th>
-                <th style={{ padding: "10px" }}>วันที่จ่ายเลือด</th>
+                <th style={{ padding: "10px" }}>การจ่ายเลือด</th>
                 <th style={{ padding: "10px" }}>ขั้นตอน</th>
-                <th style={{ padding: "10px" }}>สถานะ / การดำเนินการ</th>
+                <th style={{ padding: "10px" }}>ดำเนินการ</th>
               </tr>
             </thead>
             <tbody>
               {filteredOutboxList.length === 0 ? (
                 <tr>
                   <td
-                    colSpan="9"
+                    colSpan="8"
                     style={{
                       textAlign: "center",
                       padding: "20px",
@@ -847,37 +790,27 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                       </div>
                     </td>
                     <td>
-                      {item.productCode} หมู่ {item.bloodType} ({item.amount}{" "}
-                      ถุง)
+                      <div style={{ whiteSpace: "nowrap" }}>{item.productCode} หมู่ {item.bloodType}</div>
+                      <div className="prf-cell-sub">{item.amount} ถุง</div>
                     </td>
                     <td>{item.destinationHospitalName}</td>
                     <td>
                       {item.bagNumbers ? (
-                        <span style={{ color: "#2563eb", fontWeight: "bold" }}>
-                          {item.bagNumbers}
-                        </span>
+                        <span className="prf-bag-numbers">{item.bagNumbers}</span>
                       ) : (
                         <span style={{ color: "#94a3b8", fontSize: "12px" }}>
-                          ยังไม่ได้ระบุ
+                          ยังไม่จ่าย
                         </span>
                       )}
-                    </td>
-                    <td>
-                      {item.dispensedDate
-                        ? item.dispensedDate.split("T")[0]
-                        : "-"}
+                      {item.dispensedDate && (
+                        <div className="prf-cell-sub">จ่าย {item.dispensedDate.split("T")[0]}</div>
+                      )}
                     </td>
                     <td>
                       <RefillStepCell item={item} isHub />
                     </td>
                     <td>
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "6px",
-                          alignItems: "center",
-                        }}
-                      >
+                      <div className="prf-action-buttons">
                         <button
                           onClick={() => setTrackingItem(item)}
                           style={{
@@ -930,11 +863,9 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                               cursor: "pointer",
                             }}
                           >
-                            <><Icon name="bloodDrop" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />บันทึกจ่ายเลือด</>
+                            <><Icon name="bloodDrop" size={14} style={{ verticalAlign: "middle", marginRight: "4px" }} />จ่ายเลือด</>
                           </button>
-                        ) : (
-                          renderStatusBadge(item.status)
-                        )}
+                        ) : null}
                       </div>
                     </td>
                   </tr>
@@ -1087,26 +1018,23 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
               <button type="button" onClick={() => setCardFilter(null)}>แสดงทั้งหมด</button>
             </div>
           )}
-          <div className="patient-refill-table-scroll"><table className="modern-white-table" style={{ width: "100%" }}>
+          <div className="patient-refill-table-scroll"><table className="modern-white-table prf-table" style={{ width: "100%" }}>
             <thead>
               <tr style={{ background: "#f8fafc" }}>
                 <th style={{ padding: "10px" }}>เลือก</th>
                 <th style={{ padding: "10px" }}>ลำดับที่</th>
-                <th style={{ padding: "10px" }}>วันที่นัดมาเติม</th>
-                <th style={{ padding: "10px" }}>ช่วงวันที่รับเลือดได้</th>
-                <th style={{ padding: "10px" }}>เลขบัตรประชาชน / HN</th>
-                <th style={{ padding: "10px" }}>ชื่อผู้รับบริการ</th>
+                <th style={{ padding: "10px" }}>วันนัด / ช่วงรับเลือด</th>
+                <th style={{ padding: "10px" }}>ผู้รับบริการ</th>
                 <th style={{ padding: "10px" }}>ส่วนประกอบเลือด</th>
-                <th style={{ padding: "10px" }}>รพ. ปลายทาง</th>
                 <th style={{ padding: "10px" }}>ขั้นตอน</th>
-                <th style={{ padding: "10px" }}>สถานะ / แอคชัน</th>
+                <th style={{ padding: "10px" }}>ดำเนินการ</th>
               </tr>
             </thead>
             <tbody>
               {filteredRefillList.length === 0 ? (
                 <tr>
                   <td
-                    colSpan="10"
+                    colSpan="7"
                     style={{
                       textAlign: "center",
                       padding: "20px",
@@ -1129,31 +1057,25 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                     <td>{(safeInboxPage - 1) * refillPageSize + idx + 1}</td>
                     <td>
                       <strong>{item.appointmentDate?.split("T")[0]}</strong>
-                    </td>
-                    <td style={{ fontSize: "12px", color: "#2563eb" }}>
-                      {item.pickupStartDate?.split("T")[0]} ถึง{" "}
-                      {item.pickupEndDate?.split("T")[0]}
+                      <div className="prf-cell-sub prf-cell-pickup">
+                        รับ {item.pickupStartDate?.split("T")[0]} ถึง {item.pickupEndDate?.split("T")[0]}
+                      </div>
                     </td>
                     <td>
-                      {item.patientIdCard} {item.hn && `(${item.hn})`}
+                      <div style={{ fontWeight: "bold" }}>{item.patientName}</div>
+                      <div className="prf-cell-sub">
+                        {item.patientIdCard} {item.hn && `(${item.hn})`}
+                      </div>
                     </td>
-                    <td style={{ fontWeight: "bold" }}>{item.patientName}</td>
                     <td>
-                      {item.productCode} หมู่ {item.bloodType} ({item.amount}{" "}
-                      ถุง)
+                      <div style={{ whiteSpace: "nowrap" }}>{item.productCode} หมู่ {item.bloodType}</div>
+                      <div className="prf-cell-sub">{item.amount} ถุง</div>
                     </td>
-                    <td>{item.destinationHospitalName}</td>
                     <td>
                       <RefillStepCell item={item} isHub={isHubAdmin} />
                     </td>
                     <td>
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "6px",
-                          alignItems: "center",
-                        }}
-                      >
+                      <div className="prf-action-buttons">
                         <button
                           onClick={() => setTrackingItem(item)}
                           style={{
@@ -1183,7 +1105,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                               cursor: "pointer",
                             }}
                           >
-                            <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> รอรับทราบ (กดเพื่อรับทราบ)
+                            <Icon name="hourglass" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} /> กดรับทราบ
                           </button>
                         )}
 
@@ -1203,7 +1125,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                             }}
                           >
                             <Icon name="calendar" size={14} style={{ display: "inline-block", verticalAlign: "middle", marginRight: "4px" }} />
-                            {item.pickupOutOfRange ? "เลื่อนนัด / เปลี่ยนวันรับ" : "เปลี่ยนวันรับ"}
+                            {item.pickupOutOfRange ? "เลื่อนนัด" : "เปลี่ยนวันรับ"}
                           </button>
                         )}
 
@@ -1232,9 +1154,6 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
                           </button>
                         )}
 
-                        {item.status !== "Pending" &&
-                          item.status !== "Dispensed" &&
-                          renderStatusBadge(item.status)}
                       </div>
                     </td>
                   </tr>
