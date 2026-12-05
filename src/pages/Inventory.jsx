@@ -18,6 +18,9 @@ import {
 import Icon from "../components/Icon";
 import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
 import IntakeCorrectionModal from "../components/IntakeCorrectionModal";
+import ExchangeMatchModal from "../components/ExchangeMatchModal";
+import ExchangeHistoryTable from "../components/ExchangeHistoryTable";
+import TransfusionCorrectionModal from "../components/TransfusionCorrectionModal";
 
 function Inventory({
   barcodeQuery,
@@ -88,6 +91,8 @@ function Inventory({
   const [transfusionLogs, setTransfusionLogs] = useState([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
   const [selectedTransfusionLog, setSelectedTransfusionLog] = useState(null);
+  // แก้ไข / ยกเลิกบันทึกการใช้เลือด: "edit" | "undo" | null
+  const [transfusionCorrectionMode, setTransfusionCorrectionMode] = useState(null);
   const [loadingTransfusionDetail, setLoadingTransfusionDetail] = useState(false);
 
 
@@ -107,6 +112,8 @@ function Inventory({
   // 🌟 [STATES] สำหรับระบบกระดานกลางแลกเปลี่ยนโลหิต
   // =================================================================
   const [matchedHistory, setMatchedHistory] = useState([]);
+  // ประกาศที่กำลังกดรับ (เปิดหน้าต่างเลือก รับอย่างเดียว / แลกกลับ)
+  const [matchingExchangePost, setMatchingExchangePost] = useState(null);
   const [myExchangePosts, setMyExchangePosts] = useState([]);
   const [feedExchangePosts, setFeedExchangePosts] = useState([]);
   const [loadingExchange, setLoadingExchange] = useState(false);
@@ -138,6 +145,7 @@ function Inventory({
     expiryDate: "",
     note: "",
     urgencyLevel: "NORMAL",
+    countedInStock: false,
   });
 
   const currentHospitalId =
@@ -408,7 +416,8 @@ function Inventory({
       if (!res.ok) {
         throw new Error(data.message || "ไม่สามารถดึงรายละเอียดการจ่ายเลือดได้");
       }
-      setSelectedTransfusionLog(data);
+      // canUndo มาจากรายการ (หลังบ้านคำนวณจากเวลา 24 ชม. และสถานะถุง)
+      setSelectedTransfusionLog({ ...data, canUndo: Boolean(log?.canUndo) });
     } catch (err) {
       showToast(`❌ ${err.message}`);
     } finally {
@@ -624,6 +633,14 @@ function Inventory({
   // Normalize barcode consistently before comparing pending rows with inventory data.
   const normalizeBagNumber = (value) => String(value ?? "").trim().toUpperCase();
 
+  // ถุงนี้อยู่ในระบบ (คลังของโรงพยาบาลนี้) หรือไม่ — ใช้ตัดสินว่าจะแสดงตัวเลือก "นับในยอดคลัง" สำหรับถุงนอกระบบ
+  const isBagInMyInventory = (bagNumber) => {
+    const target = normalizeBagNumber(bagNumber);
+    return Boolean(target) && allBloodUnits.some((u) =>
+      normalizeBagNumber(u.bagNumber ?? u.BagNumber) === target &&
+      String(u.hospitalId ?? u.HospitalId) === String(currentHospitalId));
+  };
+
   // 2. เมื่อเครื่องสแกนส่ง Enter ให้เพิ่มถุงเข้ารายการรอบันทึกทันที (ยังไม่เรียก API)
   const handleScanBagSubmit = (e) => {
     e.preventDefault();
@@ -798,6 +815,8 @@ function Inventory({
       fromHospitalId: currentHospitalId,
       note: exchangeForm.note.trim(),
       urgencyLevel: exchangeForm.urgencyLevel,
+      // ใช้เฉพาะถุงที่ไม่ได้อยู่ในระบบ (หลังบ้านไม่สนใจค่านี้ถ้าถุงอยู่ในระบบ)
+      countedInStock: Boolean(exchangeForm.countedInStock),
     };
 
     apiFetch(`${apiBaseUrl}/api/BloodBank/exchange/create`, {
@@ -821,6 +840,7 @@ function Inventory({
           expiryDate: "",
           note: "",
           urgencyLevel: "NORMAL",
+          countedInStock: false,
         });
         setShowExchangeForm(false);
         fetchExchangeData();
@@ -836,9 +856,14 @@ function Inventory({
     const metaMatch = rawNote.match(/^\s*\[([^\]]+)\]\s*Exp:\s*([^|]+)\|?/i);
     const productCode = metaMatch?.[1]?.trim() || defaultProductCode;
     const expiryText = metaMatch?.[2]?.trim() || "";
-    const expiryParts = expiryText.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    // ส่วนวันหมดอายุอาจมีเครื่องหมาย [นับในยอดคลัง] ต่อท้าย (ถุงที่ไม่ได้อยู่ในระบบ)
+    const countedInStock = expiryText.includes("[นับในยอดคลัง]");
+    const expiryParts = expiryText.match(/(\d{2})\/(\d{2})\/(\d{4})/);
+    // ประกาศเก่าเก็บปีเป็น พ.ศ. (เช่น 2569) → แปลงเป็น ค.ศ. ให้ตรงกับวันหมดอายุของถุงในคลัง
+    const rawExpiryYear = expiryParts ? Number(expiryParts[3]) : 0;
+    const expiryYear = rawExpiryYear > 2943 ? rawExpiryYear - 1086 : rawExpiryYear > 2400 ? rawExpiryYear - 543 : rawExpiryYear;
     const expiryDate = expiryParts
-      ? `${expiryParts[3]}-${expiryParts[2]}-${expiryParts[1]}`
+      ? `${expiryYear}-${expiryParts[2]}-${expiryParts[1]}`
       : "";
     const note = rawNote.includes("|") ? rawNote.substring(rawNote.indexOf("|") + 1).trim() : rawNote;
 
@@ -850,6 +875,8 @@ function Inventory({
       expiryDate,
       note,
       urgencyLevel: String(post.urgencyLevel || "NORMAL").toUpperCase(),
+      editReason: "",
+      countedInStock,
     });
   };
 
@@ -872,6 +899,8 @@ function Inventory({
         expiryDate: exchangeEditForm.expiryDate,
         note: exchangeEditForm.note.trim(),
         urgencyLevel: exchangeEditForm.urgencyLevel,
+        editReason: String(exchangeEditForm.editReason || "").trim() || null,
+        countedInStock: Boolean(exchangeEditForm.countedInStock),
       }),
     })
       .then(async (res) => {
@@ -919,33 +948,6 @@ function Inventory({
       })
       .catch((err) => showToast(`❌ ${err.message}`))
       .finally(() => setCancellingExchangePostId(null));
-  };
-
-  const handleMatchExchangePost = (postId) => {
-    if (
-      !window.confirm(
-        "คุณต้องการยืนยันการกดขอสลับเปลี่ยนคลังย่อยโลหิตยูนิตนี้ใช่หรือไม่?",
-      )
-    )
-      return;
-
-    apiFetch(`${apiBaseUrl}/api/BloodBank/exchange/match/${postId}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ matchingHospitalId: currentHospitalId }),
-    })
-      .then(async (res) => {
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok)
-          throw new Error(data.message || "ไม่สามารถทำรายการจับคู่ได้");
-        return data;
-      })
-      .then((data) => {
-        showToast(data.message || "🤝 จับคู่สำเร็จ!");
-        fetchExchangeData();
-        fetchAllBloodUnits();
-      })
-      .catch((err) => showToast(`❌ ผิดพลาด: ${err.message}`));
   };
 
   const filteredMatchedHistory = matchedHistory.filter((item) => {
@@ -2442,21 +2444,21 @@ function Inventory({
                           borderBottom: "2px solid #e2e8f0",
                         }}
                       >
-                        <th style={{ padding: "10px", color: "#475569" }}>
+                        <th style={{ padding: "10px", whiteSpace: "nowrap", color: "#475569" }}>
                           เวลาตัดจ่าย
                         </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
+                        <th style={{ padding: "10px", whiteSpace: "nowrap", color: "#475569" }}>
                           HN ผู้ป่วย
                         </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
+                        <th style={{ padding: "10px", whiteSpace: "nowrap", color: "#475569" }}>
                           หมายเลขถุงเลือด
                         </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
+                        <th style={{ padding: "10px", whiteSpace: "nowrap", color: "#475569" }}>
                           หมู่เลือด
                         </th>
                         <th
                           style={{
-                            padding: "10px",
+                            padding: "10px", whiteSpace: "nowrap",
                             color: "#475569",
                             textAlign: "center",
                           }}
@@ -2476,14 +2478,14 @@ function Inventory({
                             cursor: "pointer",
                           }}
                         >
-                          <td style={{ padding: "10px", color: "#64748b" }}>
+                          <td style={{ padding: "10px", whiteSpace: "nowrap", color: "#64748b" }}>
                             {log.usedAt
                               ? new Date(log.usedAt).toLocaleString("th-TH")
                               : "-"}
                           </td>
                           <td
                             style={{
-                              padding: "10px",
+                              padding: "10px", whiteSpace: "nowrap",
                               fontWeight: "bold",
                               color: "#0f172a",
                             }}
@@ -2492,17 +2494,17 @@ function Inventory({
                           </td>
                           <td
                             style={{
-                              padding: "10px",
+                              padding: "10px", whiteSpace: "nowrap",
                               fontWeight: "bold",
                               color: "#be123c",
                             }}
                           >
-                            <><Icon name="bloodDrop" size={15} /> {log.bagNumber || log.BagNumber}</>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}><Icon name="bloodDrop" size={15} /> {log.bagNumber || log.BagNumber}</span>
                           </td>
-                          <td style={{ padding: "10px" }}>
+                          <td style={{ padding: "10px", whiteSpace: "nowrap" }}>
                             หมู่ {log.bloodType || log.BloodType || "-"}
                           </td>
-                          <td style={{ padding: "10px", textAlign: "center" }}>
+                          <td style={{ padding: "10px", whiteSpace: "nowrap", textAlign: "center" }}>
                             <span
                               style={{
                                 background: "#dcfce7",
@@ -2511,9 +2513,13 @@ function Inventory({
                                 borderRadius: "4px",
                                 fontSize: "11px",
                                 fontWeight: "bold",
+                                display: "inline-flex",
+                                alignItems: "center",
+                                gap: "4px",
+                                whiteSpace: "nowrap",
                               }}
                             >
-                              <><Icon name="syringe" size={14} /> จ่ายใช้งานแล้ว</>
+                              <Icon name="syringe" size={14} /> จ่ายใช้งานแล้ว
                             </span>
                           </td>
                         </tr>
@@ -2752,7 +2758,41 @@ function Inventory({
                 </div>
               )}
 
-              <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "20px" }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px", marginTop: "20px" }}>
+                <button
+                  type="button"
+                  onClick={() => setTransfusionCorrectionMode("edit")}
+                  style={{
+                    padding: "9px 14px",
+                    border: "1px solid #93c5fd",
+                    borderRadius: "8px",
+                    background: "#eff6ff",
+                    color: "#1d4ed8",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                  title="แก้ไข HN ชื่อ วอร์ด Hb Hct (ต้องระบุเหตุผล)"
+                >
+                  ✏️ แก้ไขบันทึก
+                </button>
+                {selectedTransfusionLog.canUndo && (
+                  <button
+                    type="button"
+                    onClick={() => setTransfusionCorrectionMode("undo")}
+                    style={{
+                      padding: "9px 14px",
+                      border: "1px solid #fca5a5",
+                      borderRadius: "8px",
+                      background: "#fef2f2",
+                      color: "#b91c1c",
+                      fontWeight: 700,
+                      cursor: "pointer",
+                    }}
+                    title="สแกนผิดถุง: ถุงกลับเข้าคลังและคืนยอด (ภายใน 24 ชม.)"
+                  >
+                    ↩️ ยกเลิกการบันทึกใช้
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setSelectedTransfusionLog(null)}
@@ -2771,6 +2811,22 @@ function Inventory({
               </div>
             </div>
           </div>
+        )}
+
+        {selectedTransfusionLog && transfusionCorrectionMode && (
+          <TransfusionCorrectionModal
+            apiBaseUrl={apiBaseUrl}
+            log={selectedTransfusionLog}
+            mode={transfusionCorrectionMode}
+            showToast={showToast}
+            onClose={() => setTransfusionCorrectionMode(null)}
+            onChanged={() => {
+              setSelectedTransfusionLog(null);
+              fetchTransfusionLogs();
+              fetchAllBloodUnits();
+              if (onActionRefresh) onActionRefresh();
+            }}
+          />
         )}
 
         {/* ================================================================= */}
@@ -3043,6 +3099,35 @@ function Inventory({
                     </div>
                   </div>
 
+                  {exchangeForm.bagNumber.trim() && !isBagInMyInventory(exchangeForm.bagNumber) && (
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "8px",
+                        padding: "10px 12px",
+                        border: "1px solid #fcd34d",
+                        borderRadius: "6px",
+                        background: "#fffbeb",
+                        color: "#78350f",
+                        fontSize: "12px",
+                        lineHeight: 1.5,
+                        cursor: "pointer",
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={Boolean(exchangeForm.countedInStock)}
+                        onChange={(e) => setExchangeForm({ ...exchangeForm, countedInStock: e.target.checked })}
+                        style={{ marginTop: "2px" }}
+                      />
+                      <span>
+                        <b>ถุงนี้ไม่ได้อยู่ในระบบ</b> — ติ๊กถ้าถุงนี้นับอยู่ในยอดคลังของโรงพยาบาลแล้ว (เช่น เพิ่มผ่าน "เพิ่มยอดด่วน")
+                        ระบบจะตัดยอดคลัง 1 ถุงเมื่อจับคู่สำเร็จ ถ้าไม่ติ๊ก ระบบจะไม่ตัดยอดคลัง
+                      </span>
+                    </label>
+                  )}
+
                   <button
                     type="submit"
                     disabled={isSubmittingExchange}
@@ -3233,7 +3318,7 @@ function Inventory({
                             </div>
                           </div>
                           <button
-                            onClick={() => handleMatchExchangePost(feed.id)}
+                            onClick={() => setMatchingExchangePost(feed)}
                             style={{
                               background: "#0284c7",
                               color: "white",
@@ -3253,6 +3338,27 @@ function Inventory({
                 )}
               </div>
             </div>
+
+            {matchingExchangePost && (
+              <ExchangeMatchModal
+                apiBaseUrl={apiBaseUrl}
+                post={matchingExchangePost}
+                currentHospitalId={currentHospitalId}
+                myUnits={allBloodUnits}
+                productOptions={bloodProducts.map((p) => ({
+                  value: String(p.productCode || "").toUpperCase(),
+                  label: getBloodProductLabel(p),
+                }))}
+                defaultProductCode={defaultProductCode}
+                sourceHospitalName={getHospitalName(matchingExchangePost.sourceHospitalId)}
+                showToast={showToast}
+                onClose={() => setMatchingExchangePost(null)}
+                onMatched={() => {
+                  fetchExchangeData();
+                  fetchAllBloodUnits();
+                }}
+              />
+            )}
 
             {/* ตารางประวัติจับคู่แลกเปลี่ยนสำเร็จ */}
             <div
@@ -3347,117 +3453,12 @@ function Inventory({
                 </select>
               </div>
 
-              {filteredMatchedHistory.length === 0 ? (
-                <div
-                  style={{
-                    fontSize: "12px",
-                    color: "#94a3b8",
-                    padding: "15px",
-                    textAlign: "center",
-                  }}
-                >
-                  ไม่พบประวัติการจับคู่แลกเปลี่ยนโลหิตตามเงื่อนไขที่เลือก
-                </div>
-              ) : (
-                <div style={{ overflowX: "auto" }}>
-                  <table
-                    style={{
-                      width: "100%",
-                      borderCollapse: "collapse",
-                      fontSize: "12px",
-                      textAlign: "left",
-                    }}
-                  >
-                    <thead>
-                      <tr
-                        style={{
-                          background: "#f8fafc",
-                          borderBottom: "2px solid #e2e8f0",
-                        }}
-                      >
-                        <th style={{ padding: "10px", color: "#475569" }}>
-                          หมายเลขถุง
-                        </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
-                          หมู่เลือด
-                        </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
-                          รพ. ต้นทาง
-                        </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
-                          รพ. ปลายทาง
-                        </th>
-                        <th style={{ padding: "10px", color: "#475569" }}>
-                          วันที่จับคู่
-                        </th>
-                        <th
-                          style={{
-                            padding: "10px",
-                            color: "#475569",
-                            textAlign: "center",
-                          }}
-                        >
-                          สถานะ
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredMatchedHistory.map((item, idx) => (
-                        <tr
-                          key={item.id || idx}
-                          style={{ borderBottom: "1px solid #f1f5f9" }}
-                        >
-                          <td
-                            style={{
-                              padding: "10px",
-                              fontWeight: "bold",
-                              color: "#0f172a",
-                            }}
-                          >
-                            <><Icon name="bloodDrop" size={15} /> {item.bagNumber}</>
-                          </td>
-                          <td style={{ padding: "10px" }}>
-                            หมู่ {item.bloodType} {item.rh}
-                          </td>
-                          <td style={{ padding: "10px" }}>
-                            {getHospitalName(item.sourceHospitalId)}
-                          </td>
-                          <td style={{ padding: "10px" }}>
-                            {getHospitalName(item.targetHospitalId)}
-                          </td>
-                          <td style={{ padding: "10px", color: "#64748b" }}>
-                            {item.matchedAt
-                              ? new Date(item.matchedAt).toLocaleString("th-TH")
-                              : "-"}
-                          </td>
-                          <td style={{ padding: "10px", textAlign: "center" }}>
-                            <span
-                              style={{
-                                background:
-                                  item.status === "COMPLETED"
-                                    ? "#dcfce7"
-                                    : "#e0f2fe",
-                                color:
-                                  item.status === "COMPLETED"
-                                    ? "#15803d"
-                                    : "#0369a1",
-                                padding: "3px 8px",
-                                borderRadius: "4px",
-                                fontSize: "11px",
-                                fontWeight: "bold",
-                              }}
-                            >
-                              {item.status === "COMPLETED"
-                                ? <><Icon name="check" size={13} /> สำเร็จ</>
-                                : <><Icon name="deliveryTruck" size={13} /> อยู่ระหว่างจัดส่ง</>}
-                            </span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
+              <ExchangeHistoryTable
+                rows={filteredMatchedHistory}
+                allRows={matchedHistory}
+                getHospitalName={getHospitalName}
+                currentHospitalId={currentHospitalId}
+              />
             </div>
           </div>
         )}
@@ -3498,6 +3499,15 @@ function Inventory({
               </label>
               <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", color: "#475569", fontWeight: 700, gridColumn: "1 / -1" }}>หมายเหตุ
                 <textarea rows={3} value={exchangeEditForm.note} onChange={(e) => setExchangeEditForm({ ...exchangeEditForm, note: e.target.value })} style={{ width: "100%", padding: "10px", border: "1px solid #cbd5e1", borderRadius: "7px", resize: "vertical" }} />
+              </label>
+              {exchangeEditForm.bagNumber.trim() && !isBagInMyInventory(exchangeEditForm.bagNumber) && (
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", gridColumn: "1 / -1", padding: "10px 12px", border: "1px solid #fcd34d", borderRadius: "7px", background: "#fffbeb", color: "#78350f", fontSize: "12px", lineHeight: 1.5, cursor: "pointer" }}>
+                  <input type="checkbox" checked={Boolean(exchangeEditForm.countedInStock)} onChange={(e) => setExchangeEditForm({ ...exchangeEditForm, countedInStock: e.target.checked })} style={{ marginTop: "2px" }} />
+                  <span><b>ถุงนี้ไม่ได้อยู่ในระบบ</b> — ติ๊กถ้านับอยู่ในยอดคลังแล้ว ระบบจะตัดยอดคลัง 1 ถุงเมื่อจับคู่สำเร็จ</span>
+                </label>
+              )}
+              <label style={{ display: "flex", flexDirection: "column", gap: "5px", fontSize: "12px", color: "#475569", fontWeight: 700, gridColumn: "1 / -1" }}>เหตุผลการแก้ไข (ไม่บังคับ)
+                <input value={exchangeEditForm.editReason || ""} maxLength={500} onChange={(e) => setExchangeEditForm({ ...exchangeEditForm, editReason: e.target.value })} placeholder="เช่น กรอกวันหมดอายุผิด" style={{ width: "100%", padding: "10px", border: "1px solid #cbd5e1", borderRadius: "7px" }} />
               </label>
               <div style={{ gridColumn: "1 / -1", display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "8px", marginTop: "4px" }}>
                 <button type="button" disabled={isSavingExchangeEdit} onClick={() => setEditingExchangePost(null)} style={{ padding: "10px 14px", border: "1px solid #cbd5e1", background: "white", borderRadius: "8px", cursor: "pointer" }}>ยกเลิก</button>

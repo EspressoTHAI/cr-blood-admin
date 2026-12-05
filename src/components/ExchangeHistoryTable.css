@@ -1,0 +1,34 @@
+/* ตารางประวัติการจับคู่แลกเปลี่ยนโลหิต — scope ด้วย .eht-* */
+.eht-root { display: grid; gap: 10px; }
+.eht-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; color: #64748b; font-size: 12px; }
+.eht-summary b { color: #0f172a; }
+.eht-summary > span:first-child { margin-right: 6px; }
+.eht-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-left: 6px; }
+.eht-dot-matched { background: #f59e0b; }
+.eht-dot-completed { background: #16a34a; }
+.eht-scroll { overflow-x: auto; border: 1px solid #e2e8f0; border-radius: 10px; }
+.eht-table { width: 100%; border-collapse: collapse; font-size: 12.5px; text-align: left; }
+.eht-table th { padding: 10px 12px; background: #f8fafc; color: #475569; font-size: 11.5px; font-weight: 700; white-space: nowrap; border-bottom: 1px solid #e2e8f0; }
+.eht-table td { padding: 10px 12px; color: #1e293b; white-space: nowrap; vertical-align: middle; border-bottom: 1px solid #f1f5f9; }
+.eht-table tbody tr:last-child td { border-bottom: 0; }
+.eht-table tbody tr:hover td { background: #f8fafc; }
+.eht-table .eht-row-return td { background: #faf5ff; }
+.eht-table .eht-row-return:hover td { background: #f3e8ff; }
+.eht-center { text-align: center !important; }
+.eht-bag { display: flex; align-items: center; gap: 6px; }
+.eht-bag-no { font-weight: 700; color: #0f172a; letter-spacing: .2px; }
+.eht-return-arrow { color: #7c3aed; font-weight: 700; }
+.eht-chip { padding: 1px 7px; border-radius: 999px; background: #e0f2fe; color: #0369a1; font-size: 10.5px; font-weight: 700; }
+.eht-sub { display: flex; gap: 8px; margin-top: 2px; color: #94a3b8; font-size: 11px; }
+.eht-pair { color: #7c3aed; font-weight: 600; }
+.eht-group { display: inline-flex; align-items: center; justify-content: center; min-width: 30px; height: 26px; padding: 0 6px; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-weight: 800; box-sizing: border-box; }
+.eht-hosp { display: inline-flex; align-items: center; gap: 6px; color: #334155; }
+.eht-hosp-mine { color: #0f172a; font-weight: 700; }
+.eht-hosp small { padding: 0 6px; border-radius: 999px; background: #dcfce7; color: #15803d; font-size: 10px; font-weight: 700; }
+.eht-arrow { padding-left: 0 !important; padding-right: 0 !important; color: #94a3b8; text-align: center; }
+.eht-date { color: #334155; }
+.eht-status { display: inline-flex; align-items: center; gap: 5px; padding: 3px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+.eht-status::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.eht-status-matched { background: #fffbeb; color: #b45309; border: 1px solid #fde68a; }
+.eht-status-completed { background: #f0fdf4; color: #15803d; border: 1px solid #bbf7d0; }
+.eht-empty { padding: 24px 15px; border: 1px dashed #e2e8f0; border-radius: 10px; color: #94a3b8; font-size: 12px; text-align: center; }

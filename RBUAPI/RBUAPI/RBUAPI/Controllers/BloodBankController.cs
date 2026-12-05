@@ -114,7 +114,7 @@ namespace CrBloodBank.Api.Controllers
         }
 
         #region Phase 3.3 - Helper Method สำหรับบันทึก Audit Timeline Logs
-        private async Task AddTimelineLogAsync(int requestId, string status, string? description, int? userId = null)
+        private async Task AddTimelineLogAsync(int requestId, string status, string? description, int? userId = null, string? nameSuffix = null)
         {
             string userName = "ระบบ";
             string? userIdStr = null;
@@ -129,6 +129,12 @@ namespace CrBloodBank.Api.Controllers
                     if (string.IsNullOrEmpty(userName)) userName = user.Username;
                 }
             }
+            if (!string.IsNullOrEmpty(nameSuffix) && userName != "ระบบ")
+                userName = $"{userName}{nameSuffix}";
+
+            // คอลัมน์ description ยาวได้ 500 ตัวอักษร (เหตุผลการแก้ไขยาวได้ถึง 500) — ตัดให้พอดีกันบันทึกล้ม
+            if (description != null && description.Length > 500)
+                description = description[..497] + "...";
 
             var log = new RequestStatusLog
             {
@@ -191,7 +197,9 @@ namespace CrBloodBank.Api.Controllers
                     await AddTimelineLogAsync(
                         requestId,
                         "Completed",
-                        $"รับโลหิตครบตามจำนวนที่ขอ {receivedQuantity}/{requestedQuantity} Unit ปิดงานคำขอเรียบร้อยแล้ว"
+                        $"รับโลหิตครบตามจำนวนที่ขอ {receivedQuantity}/{requestedQuantity} Unit ปิดงานคำขอเรียบร้อยแล้ว",
+                        CurrentUserId,
+                        " (ปิดงานอัตโนมัติ)"
                     );
                 }
             }
@@ -727,7 +735,13 @@ namespace CrBloodBank.Api.Controllers
         [HttpGet("inventory")]
         public async Task<ActionResult<IEnumerable<BloodUnit>>> GetInventory()
         {
-            return await _context.BloodUnits.ToListAsync();
+            // HUB เห็นทุกโรงพยาบาล / ผู้ใช้อื่นเห็นเฉพาะถุงในคลังของโรงพยาบาลตนเอง
+            if (IsHubAdmin)
+                return await _context.BloodUnits.AsNoTracking().ToListAsync();
+            if (!CurrentHospitalId.HasValue)
+                return new List<BloodUnit>();
+            var hospitalId = CurrentHospitalId.Value;
+            return await _context.BloodUnits.AsNoTracking().Where(u => u.HospitalId == hospitalId).ToListAsync();
         }
 
         // 🔍 API สำหรับตรวจสอบสถานะและข้อมูลถุงเลือดก่อนตัดจ่ายหน้างาน
@@ -844,6 +858,10 @@ namespace CrBloodBank.Api.Controllers
                 }
             }
 
+            // อ่านยอดคลังก่อนเปิด transaction สำหรับบันทึก EXCHANGE_IN ของถุงแลกเปลี่ยน
+            var intakeStockBefore = await TryReadStockQuantitiesAsync(units.Select(u => u.HospitalId).Distinct());
+            var intakeMovements = new List<HospitalStockMovement>();
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -864,6 +882,32 @@ namespace CrBloodBank.Api.Controllers
                         .FirstOrDefaultAsync(b => b.BagNumber == unit.BagNumber);
 
                     BloodUnit currentUnit;
+
+                    // ถุงที่อยู่ในคลังโรงพยาบาลอื่น: รับเข้าได้เฉพาะถุงที่จับคู่แลกเปลี่ยนมาให้โรงพยาบาลนี้และกำลังขนส่ง
+                    // (เดิมสแกนเลขถุงของโรงพยาบาลอื่นแล้วระบบย้ายถุงมาเป็นของตนได้ โดยต้นทางไม่ถูกตัดยอด)
+                    BloodExchangePost? receivingExchangePost = null;
+                    if (existingUnit != null && existingUnit.HospitalId != targetHospitalId)
+                    {
+                        receivingExchangePost = await _context.BloodExchangePosts.FirstOrDefaultAsync(p =>
+                            p.BagNumber == unit.BagNumber && p.Status == "MATCHED" && p.TargetHospitalId == targetHospitalId);
+                        if (receivingExchangePost == null ||
+                            !string.Equals(existingUnit.Status, "InTransit", StringComparison.OrdinalIgnoreCase))
+                        {
+                            return BadRequest(new { message = $"ถุง {unit.BagNumber} อยู่ในคลังของโรงพยาบาลอื่น ไม่สามารถรับเข้าได้ (รับได้เฉพาะถุงที่จับคู่แลกเปลี่ยนมาให้โรงพยาบาลนี้)" });
+                        }
+                        // ถุงแลกเปลี่ยนใช้ข้อมูลของถุงจริง ป้องกันข้อมูลถุงและยอดคลังผิดจากค่าที่กรอกตอนสแกน
+                        var exType = (existingUnit.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+                        var exProduct = (existingUnit.ProductCode ?? "PRC").Trim().ToUpperInvariant();
+                        if (!string.Equals(bType, exType, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(pCode, exProduct, StringComparison.OrdinalIgnoreCase))
+                        {
+                            return BadRequest(new { message = $"ถุง {unit.BagNumber} เป็นถุงแลกเปลี่ยน {exProduct} หมู่ {exType} แต่ข้อมูลที่กรอกเป็น {pCode} หมู่ {bType} กรุณาตรวจสอบถุงและแก้ไขข้อมูลให้ตรงก่อนรับเข้า" });
+                        }
+                        bType = exType;
+                        pCode = exProduct;
+                        source = NormalizeStockSource(existingUnit.Source);
+                        receivingExchangePost.Status = "COMPLETED";
+                    }
 
                     if (existingUnit != null && existingUnit.HospitalId == targetHospitalId &&
                         string.Equals(existingUnit.Status, "Available", StringComparison.OrdinalIgnoreCase))
@@ -916,6 +960,15 @@ namespace CrBloodBank.Api.Controllers
                             last_updated = CURRENT_TIMESTAMP;";
 
                     await _context.Database.ExecuteSqlRawAsync(sqlUpsert, targetHospitalId, pCode, bType, source);
+
+                    // ถุงแลกเปลี่ยน: บันทึกประวัติยอดคลัง EXCHANGE_IN (นับต่อเนื่องถ้าสแกนหลายถุงชุดเดียวกัน)
+                    if (receivingExchangePost != null && intakeStockBefore != null)
+                    {
+                        var key = StockKey(targetHospitalId, pCode, bType, source);
+                        var qty = intakeStockBefore.TryGetValue(key, out var q) ? q : 0;
+                        intakeStockBefore[key] = qty + 1;
+                        intakeMovements.Add(NewStockMovement(targetHospitalId, pCode, bType, source, qty, qty + 1, "EXCHANGE_IN"));
+                    }
                 }
 
                 await _context.SaveChangesAsync();
@@ -937,7 +990,7 @@ namespace CrBloodBank.Api.Controllers
                     if (unit.BloodRequestId.HasValue && unit.BloodRequestId.Value > 0)
                     {
                         int reqId = unit.BloodRequestId.Value;
-                        await AddTimelineLogAsync(reqId, "Received", $"รพ.ปลายทางสแกนรับถุงเลือด {unit.BagNumber} เข้าคลังแล้ว");
+                        await AddTimelineLogAsync(reqId, "Received", $"รพ.ปลายทางสแกนรับถุงเลือด {unit.BagNumber} เข้าคลังแล้ว", CurrentUserId);
 
                         // ใช้ Business Rule กลางในการคำนวณ Outstanding / Completed
                         // ห้ามใช้จำนวน BloodUnit ที่ผูกกับ Request เป็นตัวตัดสิน Completed
@@ -947,6 +1000,7 @@ namespace CrBloodBank.Api.Controllers
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
+                await TryLogStockMovementsAsync(intakeMovements);
 
                 return Ok(new { message = "✅ บันทึกถุงเลือดเข้าคลัง อัปเดตสถานะขนส่งสำเร็จ และลง Timeline เรียบร้อย" });
             }
@@ -1192,6 +1246,12 @@ namespace CrBloodBank.Api.Controllers
                 return BadRequest(new { message = $"⚠️ ไม่สามารถจ่ายถุงเลือด {cleanBagNum} ได้ เนื่องจากอยู่ในสถานะ {bloodUnit.Status}" });
             }
 
+            // บันทึกใช้ได้เฉพาะถุงในคลังของโรงพยาบาลผู้ใช้ (HUB ทำแทนได้)
+            if (!CanAccessHospital(bloodUnit.HospitalId))
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new { message = $"⚠️ ถุงเลือด {cleanBagNum} อยู่ในคลังของโรงพยาบาลอื่น ไม่สามารถบันทึกใช้ได้" });
+            }
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -1243,6 +1303,7 @@ namespace CrBloodBank.Api.Controllers
                     BloodUnitId = bloodUnit.Id,
                     BagNumber = bloodUnit.BagNumber,
                     LocationId = bloodUnit.HospitalId,
+                    UserId = CurrentUserId,
                     ActionType = "Transfuse",
                     OldStatus = oldStatus,
                     NewStatus = "Transfused",
@@ -1280,7 +1341,15 @@ namespace CrBloodBank.Api.Controllers
         {
             try
             {
-                var query = _context.BloodUnitHistories
+                // ผู้ใช้ที่ไม่ใช่ HUB เห็นเฉพาะโรงพยาบาลตนเอง (ไม่ยอมให้ส่ง hospitalId=0 หรือของโรงพยาบาลอื่น)
+                if (!IsHubAdmin)
+                {
+                    if (!CurrentHospitalId.HasValue) return ForbiddenScope();
+                    if (hospitalId > 0 && hospitalId != CurrentHospitalId.Value) return ForbiddenScope();
+                    hospitalId = CurrentHospitalId.Value;
+                }
+
+                var query = _context.BloodUnitHistories.AsNoTracking()
                     .Where(h => h.ActionType == "Transfuse");
 
                 if (hospitalId > 0)
@@ -1288,19 +1357,25 @@ namespace CrBloodBank.Api.Controllers
                     query = query.Where(h => h.LocationId == hospitalId);
                 }
 
-                var rawLogs = await query
-                    .OrderByDescending(h => h.Id)
-                    .Take(20)
-                    .Select(h => new
+                var rawLogs = await (
+                    from h in query
+                    join unit in _context.BloodUnits.AsNoTracking() on h.BloodUnitId equals unit.Id into unitJoin
+                    from unit in unitJoin.DefaultIfEmpty()
+                    orderby h.Id descending
+                    select new
                     {
                         h.Id,
                         h.BagNumber,
                         h.CreatedAt,
                         h.Remarks,
-                        h.BloodUnitId
+                        h.BloodUnitId,
+                        BloodType = unit != null ? unit.BloodType : null,
+                        UnitStatus = unit != null ? unit.Status : null
                     })
+                    .Take(20)
                     .ToListAsync();
 
+                var now = DateTime.Now;
                 var logs = rawLogs.Select(h => new
                 {
                     id = h.Id,
@@ -1309,7 +1384,10 @@ namespace CrBloodBank.Api.Controllers
                     patientId = h.Remarks != null && h.Remarks.Contains("HN:")
                         ? h.Remarks.Split(new[] { "HN:" }, StringSplitOptions.None)[1].Trim().Split(' ')[0]
                         : "-",
-                    bloodType = _context.BloodUnits.Where(b => b.Id == h.BloodUnitId).Select(b => b.BloodType).FirstOrDefault() ?? "-"
+                    bloodType = h.BloodType ?? "-",
+                    // ยกเลิกการบันทึกใช้ได้ภายใน 24 ชม. และถุงยังเป็น Transfused
+                    canUndo = string.Equals(h.UnitStatus, "Transfused", StringComparison.OrdinalIgnoreCase) &&
+                              now - h.CreatedAt <= TimeSpan.FromHours(TransfuseUndoHours)
                 }).ToList();
 
                 return Ok(logs);
@@ -1330,6 +1408,8 @@ namespace CrBloodBank.Api.Controllers
 
                 if (history == null)
                     return NotFound(new { message = "ไม่พบประวัติการจ่ายโลหิตรายการนี้" });
+                if (!CanAccessHospital(history.LocationId))
+                    return ForbiddenScope();
 
                 var bloodUnit = await _context.BloodUnits
                     .FirstOrDefaultAsync(b => b.Id == history.BloodUnitId);
@@ -1501,6 +1581,236 @@ namespace CrBloodBank.Api.Controllers
                     message = "เกิดข้อผิดพลาดในการดึงรายละเอียดการจ่ายเลือด",
                     error = ex.Message
                 });
+            }
+        }
+
+        // ============================================================
+        // แก้ไข / ยกเลิกบันทึกการใช้เลือด (Transfuse)
+        // - แก้ไข: HN ชื่อ วอร์ด Hb Hct — เขียนข้อความประวัติ Transfuse ใหม่ในรูปแบบเดิม (รายงานยังอ่านได้)
+        //   และเพิ่มประวัติ TransfuseCorrection เก็บค่าเดิม/ค่าใหม่ + เหตุผล + ผู้แก้ (ไม่จำกัดเวลา)
+        // - ยกเลิก (ยิงผิดถุง): ภายใน 24 ชม. ถุงกลับเป็น Available, ยอดคลัง +1,
+        //   ประวัติ Transfuse เดิมเปลี่ยนเป็น TransfuseUndone (รายงานจะไม่นับเป็นการใช้) + เพิ่ม TransfuseUndo
+        // ผู้ทำได้: โรงพยาบาลเจ้าของคลัง หรือ HUB
+        // ============================================================
+        private const int TransfuseUndoHours = 24;
+
+        private sealed record TransfuseRemarkData(string Hn, string PatientName, string Ward, decimal? Hb, decimal? Hct);
+
+        private static TransfuseRemarkData ParseTransfuseRemarks(string? remarks)
+        {
+            var text = remarks ?? string.Empty;
+            string hn = string.Empty, name = string.Empty, ward = string.Empty;
+            var head = System.Text.RegularExpressions.Regex.Match(text, @"HN:\s*(\S*)\s*\((.*?)\)\s*วอร์ด:\s*([^|]*)");
+            if (head.Success)
+            {
+                hn = head.Groups[1].Value.Trim();
+                name = head.Groups[2].Value.Trim();
+                ward = head.Groups[3].Value.Trim();
+            }
+            decimal? ReadNumber(string pattern)
+            {
+                var m = System.Text.RegularExpressions.Regex.Match(text, pattern);
+                return m.Success && decimal.TryParse(m.Groups[1].Value.Replace(',', '.'),
+                    System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : null;
+            }
+            return new TransfuseRemarkData(hn, name, ward,
+                ReadNumber(@"Hb\s*ก่อนใช้:\s*([0-9]+(?:[.,][0-9]+)?)"),
+                ReadNumber(@"Hct\s*ก่อนใช้:\s*([0-9]+(?:[.,][0-9]+)?)"));
+        }
+
+        // รูปแบบเดียวกับที่ use-bag เขียน
+        private static string BuildTransfuseRemarks(TransfuseRemarkData d)
+        {
+            string labText = "";
+            if (d.Hb.HasValue || d.Hct.HasValue)
+                labText = $" | Hb ก่อนใช้: {d.Hb?.ToString() ?? "-"} g/dL, Hct ก่อนใช้: {d.Hct?.ToString() ?? "-"}%";
+            var ward = string.IsNullOrWhiteSpace(d.Ward) ? "-" : d.Ward;
+            return $"ตัดจ่ายใช้งานจริงหน้างานให้ HN: {d.Hn} ({d.PatientName}) วอร์ด: {ward}{labText}";
+        }
+
+        [HttpPut("inventory/transfusion-log/{id:int}/correct")]
+        [Authorize(Roles = "HUB_ADMIN,NODE_ADMIN,COMMUNITY_ADMIN")]
+        public async Task<IActionResult> CorrectTransfusionLog(int id, [FromBody] TransfusionCorrectionDto? dto)
+        {
+            if (dto == null)
+                return BadRequest(new { success = false, message = "ข้อมูลไม่ถูกต้อง" });
+            if (!CurrentUserId.HasValue)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งานจาก Token" });
+            var reason = NormalizeCorrectionReason(dto.Reason);
+            if (reason == null)
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลการแก้ไข" });
+
+            var hn = (dto.PatientId ?? string.Empty).Trim();
+            var name = (dto.PatientName ?? string.Empty).Trim();
+            var ward = (dto.Ward ?? string.Empty).Trim();
+            if (string.IsNullOrEmpty(hn) || string.IsNullOrEmpty(name))
+                return BadRequest(new { success = false, message = "กรุณาระบุ HN และชื่อผู้ป่วย" });
+            if (hn.Contains(' ') || name.Contains('(') || name.Contains(')') || ward.Contains('|'))
+                return BadRequest(new { success = false, message = "HN ห้ามมีช่องว่าง ชื่อห้ามมีวงเล็บ และวอร์ดห้ามมีเครื่องหมาย |" });
+            if (hn.Length > 50 || name.Length > 150 || ward.Length > 100)
+                return BadRequest(new { success = false, message = "ข้อมูลยาวเกินกำหนด" });
+            if (dto.HbLevel.HasValue && (dto.HbLevel < 0 || dto.HbLevel > 25))
+                return BadRequest(new { success = false, message = "ค่า Hb ต้องอยู่ระหว่าง 0 - 25 g/dL" });
+            if (dto.HctLevel.HasValue && (dto.HctLevel < 0 || dto.HctLevel > 80))
+                return BadRequest(new { success = false, message = "ค่า Hct ต้องอยู่ระหว่าง 0 - 80 %" });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var history = await _context.BloodUnitHistories.FirstOrDefaultAsync(h => h.Id == id && h.ActionType == "Transfuse");
+                if (history == null)
+                    return NotFound(new { success = false, message = "ไม่พบบันทึกการใช้เลือดรายการนี้ (อาจถูกยกเลิกไปแล้ว)" });
+                if (!CanAccessHospital(history.LocationId))
+                    return ForbiddenScope();
+
+                var before = ParseTransfuseRemarks(history.Remarks);
+                var after = new TransfuseRemarkData(hn, name, ward, dto.HbLevel, dto.HctLevel);
+
+                var changes = new List<object>();
+                var labels = new List<string>();
+                void Track(string field, string label, object? o, object? n)
+                {
+                    if (Equals(o, n)) return;
+                    changes.Add(new { field, label, oldValue = o, newValue = n });
+                    labels.Add(label);
+                }
+                Track("patientId", "HN", before.Hn, after.Hn);
+                Track("patientName", "ชื่อผู้ป่วย", before.PatientName, after.PatientName);
+                Track("ward", "วอร์ด", string.IsNullOrWhiteSpace(before.Ward) || before.Ward == "-" ? "" : before.Ward, after.Ward);
+                Track("hbLevel", "Hb", before.Hb, after.Hb);
+                Track("hctLevel", "Hct", before.Hct, after.Hct);
+                if (changes.Count == 0)
+                    return BadRequest(new { success = false, message = "ไม่มีข้อมูลที่เปลี่ยนแปลง" });
+
+                history.Remarks = BuildTransfuseRemarks(after);
+
+                // ใบสำรองคลัง: ข้อมูลผู้ป่วยหลังใช้เก็บใน blood_unit_patient_assignments ด้วย
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    UPDATE blood_unit_patient_assignments
+                    SET hn = {0}, patient_name = {1}, hb_level = {2}, hct_level = {3}
+                    WHERE blood_unit_id = {4};",
+                    hn, name, dto.HbLevel, dto.HctLevel, history.BloodUnitId);
+
+                _context.BloodUnitHistories.Add(new BloodUnitHistory
+                {
+                    BloodUnitId = history.BloodUnitId,
+                    BagNumber = history.BagNumber,
+                    LocationId = history.LocationId,
+                    UserId = CurrentUserId,
+                    ActionType = "TransfuseCorrection",
+                    OldStatus = "Transfused",
+                    NewStatus = "Transfused",
+                    Remarks = JsonSerializer.Serialize(new
+                    {
+                        schemaVersion = 1,
+                        transfuseHistoryId = id,
+                        reason,
+                        changes
+                    }, CorrectionLogJsonOptions)
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+                return Ok(new { success = true, message = $"✅ แก้ไขบันทึกการใช้ถุง {history.BagNumber} แล้ว ({string.Join(", ", labels)})" });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการแก้ไขบันทึกการใช้เลือด", error = ex.Message });
+            }
+        }
+
+        [HttpPut("inventory/transfusion-log/{id:int}/undo")]
+        [Authorize(Roles = "HUB_ADMIN,NODE_ADMIN,COMMUNITY_ADMIN")]
+        public async Task<IActionResult> UndoTransfusionLog(int id, [FromBody] BagCorrectionReasonDto? dto)
+        {
+            if (!CurrentUserId.HasValue)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งานจาก Token" });
+            var reason = NormalizeCorrectionReason(dto?.Reason);
+            if (reason == null)
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลการยกเลิก" });
+
+            var history = await _context.BloodUnitHistories.AsNoTracking().FirstOrDefaultAsync(h => h.Id == id && h.ActionType == "Transfuse");
+            if (history == null)
+                return NotFound(new { success = false, message = "ไม่พบบันทึกการใช้เลือดรายการนี้ (อาจถูกยกเลิกไปแล้ว)" });
+            if (!CanAccessHospital(history.LocationId))
+                return ForbiddenScope();
+            if (DateTime.Now - history.CreatedAt > TimeSpan.FromHours(TransfuseUndoHours))
+                return BadRequest(new { success = false, message = $"ยกเลิกการบันทึกใช้ได้ภายใน {TransfuseUndoHours} ชั่วโมงหลังบันทึกเท่านั้น" });
+
+            var unit = await _context.BloodUnits.AsNoTracking().FirstOrDefaultAsync(u => u.Id == history.BloodUnitId);
+            if (unit == null)
+                return NotFound(new { success = false, message = "ไม่พบถุงเลือด" });
+            if (!string.Equals(unit.Status, "Transfused", StringComparison.OrdinalIgnoreCase) || unit.HospitalId != history.LocationId)
+                return Conflict(new { success = false, message = $"ถุง {unit.BagNumber} สถานะเปลี่ยนไปแล้ว ({unit.Status}) ไม่สามารถยกเลิกได้" });
+
+            var product = (unit.ProductCode ?? "PRC").Trim().ToUpperInvariant();
+            var bloodType = (unit.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+            var source = NormalizeStockSource(unit.Source);
+            var stockBefore = await TryReadStockQuantitiesAsync(new[] { unit.HospitalId });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var affected = await _context.BloodUnits
+                    .Where(u => u.Id == unit.Id && u.Status == "Transfused" && u.HospitalId == history.LocationId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(u => u.Status, "Available"));
+                var historyAffected = await _context.BloodUnitHistories
+                    .Where(h => h.Id == id && h.ActionType == "Transfuse")
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(h => h.ActionType, "TransfuseUndone"));
+                if (affected == 0 || historyAffected == 0)
+                {
+                    await transaction.RollbackAsync();
+                    return Conflict(new { success = false, message = "ข้อมูลเปลี่ยนไประหว่างยกเลิก กรุณาโหลดรายการใหม่" });
+                }
+
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    INSERT INTO hospital_blood_stocks (hospital_id, product_type, blood_group, source, quantity, last_updated)
+                    VALUES ({0}, {1}, {2}, {3}, 1, CURRENT_TIMESTAMP)
+                    ON DUPLICATE KEY UPDATE quantity = quantity + 1, last_updated = CURRENT_TIMESTAMP;",
+                    unit.HospitalId, product, bloodType, source);
+
+                await _context.Database.ExecuteSqlRawAsync(
+                    "DELETE FROM blood_unit_patient_assignments WHERE blood_unit_id = {0};", unit.Id);
+
+                _context.BloodUnitHistories.Add(new BloodUnitHistory
+                {
+                    BloodUnitId = unit.Id,
+                    BagNumber = unit.BagNumber,
+                    LocationId = unit.HospitalId,
+                    UserId = CurrentUserId,
+                    ActionType = "TransfuseUndo",
+                    OldStatus = "Transfused",
+                    NewStatus = "Available",
+                    Remarks = JsonSerializer.Serialize(new
+                    {
+                        schemaVersion = 1,
+                        transfuseHistoryId = id,
+                        transfusedAt = history.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture),
+                        originalRemarks = history.Remarks,
+                        reason
+                    }, CorrectionLogJsonOptions)
+                });
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                if (stockBefore != null)
+                {
+                    var key = StockKey(unit.HospitalId, product, bloodType, source);
+                    var qty = stockBefore.TryGetValue(key, out var q) ? q : 0;
+                    await TryLogStockMovementsAsync(new List<HospitalStockMovement>
+                    {
+                        NewStockMovement(unit.HospitalId, product, bloodType, source, qty, qty + 1, "TRANSFUSE_UNDO")
+                    });
+                }
+
+                return Ok(new { success = true, message = $"✅ ยกเลิกการบันทึกใช้ถุง {unit.BagNumber} แล้ว ถุงกลับเข้าคลังและคืนยอดคลัง 1 ถุง" });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการยกเลิกบันทึกการใช้เลือด", error = ex.Message });
             }
         }
 
@@ -1740,7 +2050,7 @@ namespace CrBloodBank.Api.Controllers
                     ? $"ส่งคำขอเบิกเลือด {request.productCode} หมู่ {request.BloodType} จำนวน {request.Amount} Unit ให้ผู้ป่วย {request.PatientName} (ความเร่งด่วน: {request.Urgency})"
                     : $"ส่งคำขอเบิกสำรองคลัง {request.productCode} หมู่ {request.BloodType} จำนวน {request.Amount} Unit (สาเหตุ: {request.RequestReason})";
 
-                await AddTimelineLogAsync(request.Id, "Submitted", detailText);
+                await AddTimelineLogAsync(request.Id, "Submitted", detailText, CurrentUserId);
 
                 var hubAdmins = await _context.Users.Where(u => u.Role == "HUB_ADMIN").ToListAsync();
                 foreach (var admin in hubAdmins)
@@ -1808,7 +2118,7 @@ namespace CrBloodBank.Api.Controllers
                 request.AcknowledgedDate = DateTime.Now;
                 request.AcknowledgedBy = userId > 0 ? userId : null;
 
-                await AddTimelineLogAsync(request.Id, "Acknowledged", "ธนาคารเลือดศูนย์ (HUB) รับทราบคำขอแล้ว กำลังดำเนินการจัดเตรียม", userId);
+                await AddTimelineLogAsync(request.Id, "Acknowledged", "ธนาคารเลือดศูนย์ (HUB) รับทราบคำขอแล้ว กำลังดำเนินการจัดเตรียม", CurrentUserId ?? userId);
 
                 var targetUsers = await _context.Users.Where(u => u.HospitalId == request.RequestingHospitalId).ToListAsync();
                 foreach (var user in targetUsers)
@@ -1886,7 +2196,7 @@ namespace CrBloodBank.Api.Controllers
 
                 var bagList = bloodUnits.Select(u => u.BagNumber).Where(b => !string.IsNullOrEmpty(b)).ToList();
                 string bagStr = bagList.Any() ? string.Join(", ", bagList) : "-";
-                await AddTimelineLogAsync(request.Id, "Shipping", $"กำลังจัดส่งโลหิตไปยัง รพ. ปลายทาง (ถุงโลหิต: {bagStr})");
+                await AddTimelineLogAsync(request.Id, "Shipping", $"กำลังจัดส่งโลหิตไปยัง รพ. ปลายทาง (ถุงโลหิต: {bagStr})", CurrentUserId);
 
                 var targetUsers = await _context.Users.Where(u => u.HospitalId == request.RequestingHospitalId).ToListAsync();
                 foreach (var user in targetUsers)
@@ -2291,7 +2601,7 @@ namespace CrBloodBank.Api.Controllers
                 {
                     approveDesc += $" [ค้างจ่าย {request.OutstandingQuantity} Unit - เหตุผล: {payload.OutstandingRemark ?? "-"}]";
                 }
-                await AddTimelineLogAsync(request.Id, request.Status, approveDesc);
+                await AddTimelineLogAsync(request.Id, request.Status, approveDesc, CurrentUserId);
 
                 var targetUsers = await _context.Users.Where(u => u.HospitalId == request.RequestingHospitalId).ToListAsync();
                 foreach (var user in targetUsers)
@@ -3941,7 +4251,7 @@ namespace CrBloodBank.Api.Controllers
                     CreatedAt = DateTime.Now
                 });
 
-                await AddTimelineLogAsync(request.Id, "Cancelled", $"ยกเลิกคำขอเบิกโลหิต (สาเหตุ: {cancelReason})", dto?.UserId);
+                await AddTimelineLogAsync(request.Id, "Cancelled", $"ยกเลิกคำขอเบิกโลหิต (สาเหตุ: {cancelReason})", CurrentUserId ?? dto?.UserId);
 
                 var requestingHospital = await _context.Hospitals.FindAsync(request.RequestingHospitalId);
                 string hospName = requestingHospital?.name ?? $"รพ. รหัส #{request.RequestingHospitalId}";
@@ -4093,6 +4403,13 @@ namespace CrBloodBank.Api.Controllers
         {
             var cleanBagNum = bagNumber.Trim().ToUpper();
             int.TryParse(communityLocationId, out int targetLocId);
+            // รับเข้าได้เฉพาะคลังที่ผู้ใช้มีสิทธิ์ (ผู้ใช้ที่ไม่ใช่ HUB ใช้โรงพยาบาลของตนเอง)
+            if (!IsHubAdmin)
+            {
+                if (!CurrentHospitalId.HasValue) return ForbiddenScope();
+                if (targetLocId > 0 && targetLocId != CurrentHospitalId.Value) return ForbiddenScope();
+                targetLocId = CurrentHospitalId.Value;
+            }
 
             var bloodUnit = await _context.BloodUnits.FirstOrDefaultAsync(bu => bu.BagNumber.ToUpper() == cleanBagNum);
 
@@ -4106,6 +4423,14 @@ namespace CrBloodBank.Api.Controllers
                     return NotFound(new { message = $"❌ ไม่พบหมายเลขถุงเลือด {cleanBagNum} ในระบบ" });
                 }
 
+                // รับได้เฉพาะประกาศที่จับคู่แล้ว และจับคู่มาให้คลังที่ผู้ใช้มีสิทธิ์
+                if (exchangePost.Status != "MATCHED" || !exchangePost.TargetHospitalId.HasValue ||
+                    !CanAccessHospital(exchangePost.TargetHospitalId.Value) ||
+                    (targetLocId > 0 && exchangePost.TargetHospitalId.Value != targetLocId))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = $"❌ ถุง {cleanBagNum} ยังไม่ได้จับคู่แลกเปลี่ยนมาให้โรงพยาบาลนี้" });
+                }
+
                 // ชนิดผลิตภัณฑ์และวันหมดอายุเก็บอยู่ใน Note ของประกาศ รูปแบบ [PRC] Exp: dd/MM/yyyy | หมายเหตุ
                 // ใช้ค่าจริงจากประกาศ ห้ามสร้างวันหมดอายุสมมติ (+30 วัน) เหมือนกฎของ exchange/match
                 var exchangeNote = exchangePost.Note ?? string.Empty;
@@ -4114,16 +4439,7 @@ namespace CrBloodBank.Api.Controllers
                     ? exchangeProductMatch.Groups[1].Value.Trim().ToUpperInvariant()
                     : "PRC";
 
-                var exchangeExpiryMatch = System.Text.RegularExpressions.Regex.Match(
-                    exchangeNote,
-                    @"Exp:\s*(\d{2}/\d{2}/\d{4})",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (!exchangeExpiryMatch.Success || !DateTime.TryParseExact(
-                    exchangeExpiryMatch.Groups[1].Value,
-                    "dd/MM/yyyy",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.None,
-                    out var exchangeExpiryDate))
+                if (!TryParseExchangeExpiry(exchangeNote, out var exchangeExpiryDate))
                 {
                     return Conflict(new { message = $"❌ ประกาศของถุง {cleanBagNum} ไม่มีวันหมดอายุที่ถูกต้อง กรุณารับเข้าคลังผ่านเมนูรับถุงเลือดเข้าคลัง (วิธีที่ 2) และกรอกวันหมดอายุตามฉลากถุง" });
                 }
@@ -4145,8 +4461,22 @@ namespace CrBloodBank.Api.Controllers
             }
             else
             {
+                // ถุงที่มีในระบบ: รับได้เมื่อเป็นถุงกำลังขนส่งมาคลังนี้ หรือถุงที่จับคู่แลกเปลี่ยนมาให้คลังนี้
+                var exchangeForUnit = await _context.BloodExchangePosts.AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.BagNumber.ToUpper() == cleanBagNum && p.Status == "MATCHED");
+                int receivingHospitalId = targetLocId > 0
+                    ? targetLocId
+                    : (exchangeForUnit?.TargetHospitalId ?? bloodUnit.HospitalId);
+                bool isOwnIncoming = bloodUnit.HospitalId == receivingHospitalId;
+                bool isMatchedExchange = exchangeForUnit?.TargetHospitalId == receivingHospitalId;
+                if (!string.Equals(bloodUnit.Status, "InTransit", StringComparison.OrdinalIgnoreCase) ||
+                    !CanAccessHospital(receivingHospitalId) || !(isOwnIncoming || isMatchedExchange))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new { message = $"❌ ถุง {cleanBagNum} ไม่ได้อยู่ระหว่างขนส่งมายังโรงพยาบาลนี้ ไม่สามารถรับเข้าได้" });
+                }
+
                 bloodUnit.Status = "Available";
-                if (targetLocId > 0) bloodUnit.HospitalId = targetLocId;
+                bloodUnit.HospitalId = receivingHospitalId;
             }
 
             var matchedPost = await _context.BloodExchangePosts
@@ -4154,6 +4484,23 @@ namespace CrBloodBank.Api.Controllers
             if (matchedPost != null)
             {
                 matchedPost.Status = "COMPLETED";
+
+                // ถุงจากการแลกเปลี่ยน: เพิ่มยอดคลังปลายทาง 1 ถุง (ต้นทางถูกตัดยอดตอนจับคู่แล้ว)
+                var inProduct = (bloodUnit.ProductCode ?? "PRC").Trim().ToUpperInvariant();
+                var inType = (bloodUnit.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+                var inSource = NormalizeStockSource(bloodUnit.Source);
+                var destStockBefore = await TryReadStockQuantitiesAsync(new[] { bloodUnit.HospitalId });
+                await _context.Database.ExecuteSqlRawAsync(@"
+                    INSERT INTO hospital_blood_stocks (hospital_id, product_type, blood_group, source, quantity, last_updated)
+                    VALUES ({0}, {1}, {2}, {3}, 1, CURRENT_TIMESTAMP)
+                    ON DUPLICATE KEY UPDATE quantity = quantity + 1, last_updated = CURRENT_TIMESTAMP;",
+                    bloodUnit.HospitalId, inProduct, inType, inSource);
+                if (destStockBefore != null)
+                {
+                    var key = StockKey(bloodUnit.HospitalId, inProduct, inType, inSource);
+                    var qty = destStockBefore.TryGetValue(key, out var q) ? q : 0;
+                    _context.HospitalStockMovements.Add(NewStockMovement(bloodUnit.HospitalId, inProduct, inType, inSource, qty, qty + 1, "EXCHANGE_IN"));
+                }
             }
 
             _context.BloodUnitHistories.Add(new BloodUnitHistory
@@ -4161,6 +4508,7 @@ namespace CrBloodBank.Api.Controllers
                 BloodUnitId = bloodUnit.Id,
                 BagNumber = bloodUnit.BagNumber,
                 LocationId = bloodUnit.HospitalId,
+                UserId = CurrentUserId,
                 ActionType = "Receive",
                 OldStatus = "InTransit",
                 NewStatus = "Available",
@@ -4176,7 +4524,8 @@ namespace CrBloodBank.Api.Controllers
                 await AddTimelineLogAsync(
                     requestId,
                     "Received",
-                    $"รพ. ปลายทางสแกนรับถุงเลือดเข้าคลังแล้ว (หมายเลขถุง: {cleanBagNum})"
+                    $"รพ. ปลายทางสแกนรับถุงเลือดเข้าคลังแล้ว (หมายเลขถุง: {cleanBagNum})",
+                    CurrentUserId
                 );
 
                 // ใช้ Business Rule กลาง
@@ -4380,7 +4729,8 @@ namespace CrBloodBank.Api.Controllers
                     $"อนุมัติจ่าย Outstanding เพิ่ม {additionalQuantity} Unit " +
                     $"(หมายเลขถุง: {approvedBagsText}) " +
                     $"รวมอนุมัติ {request.ApprovedQuantity}/{request.Amount} Unit " +
-                    $"คงค้าง {request.OutstandingQuantity} Unit"
+                    $"คงค้าง {request.OutstandingQuantity} Unit",
+                    CurrentUserId
                 );
 
                 var targetUsers = await _context.Users
@@ -4547,7 +4897,7 @@ namespace CrBloodBank.Api.Controllers
                 request.OutstandingQuantity = request.Amount - normalizedBags.Count;
 
                 string approvedBagsText = string.Join(", ", normalizedBags);
-                await AddTimelineLogAsync(request.Id, request.Status, $"อนุมัติจัดจ่ายโลหิต {payload.BagNumbers.Count}/{request.Amount} Unit (หมายเลขถุง: {approvedBagsText})");
+                await AddTimelineLogAsync(request.Id, request.Status, $"อนุมัติจัดจ่ายโลหิต {payload.BagNumbers.Count}/{request.Amount} Unit (หมายเลขถุง: {approvedBagsText})", CurrentUserId);
 
                 var targetUsers = await _context.Users.Where(u => u.HospitalId == request.RequestingHospitalId).ToListAsync();
                 foreach (var user in targetUsers)
@@ -4876,6 +5226,62 @@ namespace CrBloodBank.Api.Controllers
             return Ok(await _context.BloodExchangePosts.Where(p => p.SourceHospitalId == hospitalId && p.Status == "OPEN").OrderByDescending(p => p.CreatedAt).ToListAsync());
         }
 
+        // ============================================================
+        // แลกเปลี่ยนเลือด: วันหมดอายุเก็บใน Note รูปแบบ "[PRC] Exp: dd/MM/yyyy | หมายเหตุ"
+        // - เขียนเป็นปี ค.ศ. เสมอ (เดิมใช้ culture ของเซิร์ฟเวอร์ภาษาไทย ทำให้ได้ปี พ.ศ. แล้วจับคู่ไม่ได้)
+        // - อ่านได้ทั้ง ค.ศ. และ พ.ศ. (ประกาศเก่า) — ปี > 2400 ลบ 543
+        // ============================================================
+        // ถุงที่ไม่ได้อยู่ในระบบแต่ผู้ประกาศยืนยันว่านับอยู่ในยอดคลังแล้ว → ตัดยอดต้นทางเมื่อจับคู่
+        // เก็บเป็นเครื่องหมายใน Note (ไม่เปลี่ยน schema): "[PRC] Exp: dd/MM/yyyy [นับในยอดคลัง] | หมายเหตุ"
+        private const string ExchangeCountedMarker = "[นับในยอดคลัง]";
+
+        private static string BuildExchangeNote(string productCode, string expiryText, bool countedMarker, string? remark) =>
+            $"[{productCode}] Exp: {expiryText}{(countedMarker ? " " + ExchangeCountedMarker : string.Empty)} | {remark?.Trim() ?? string.Empty}";
+
+        // ตรวจว่าถุงนอกระบบที่ติ๊ก "นับในยอดคลัง" มียอดชุดนั้นอยู่จริง (ถุงนอกระบบนับในแหล่ง CENTER)
+        // อ่านภายใน transaction เดียวกับการบันทึก; คืนข้อความแจ้งเตือน หรือ null ถ้าผ่าน
+        private async Task<string?> ValidateExchangeCountedStockAsync(int hospitalId, string productCode, string bloodType)
+        {
+            var product = (productCode ?? "PRC").Trim().ToUpperInvariant();
+            var type = (bloodType ?? string.Empty).Trim().ToUpperInvariant();
+            var source = NormalizeStockSource(null);
+            var quantities = await _context.Database.SqlQueryRaw<int>(
+                "SELECT quantity AS Value FROM hospital_blood_stocks WHERE hospital_id = {0} AND product_type = {1} AND blood_group = {2} AND source = {3}",
+                hospitalId, product, type, source).ToListAsync();
+            return quantities.FirstOrDefault() > 0
+                ? null
+                : $"ยอดคลัง {product} หมู่ {type} ({source}) ของโรงพยาบาลเป็น 0 ถุงนี้จึงไม่ได้นับอยู่ในยอดคลัง กรุณาเอาเครื่องหมาย \"นับในยอดคลัง\" ออก หรือเพิ่มยอดคลังก่อน";
+        }
+
+        private static bool HasExchangeCountedMarker(string? note) =>
+            (note ?? string.Empty).Split('|')[0].Contains(ExchangeCountedMarker, StringComparison.Ordinal);
+
+        private static string FormatExchangeExpiry(DateTime date) =>
+            date.ToString("dd/MM/yyyy", System.Globalization.CultureInfo.InvariantCulture);
+
+        private static bool TryParseExchangeExpiry(string? note, out DateTime expiry)
+        {
+            expiry = default;
+            var m = System.Text.RegularExpressions.Regex.Match(note ?? string.Empty,
+                @"Exp:\s*(\d{1,2})/(\d{1,2})/(\d{4})", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success) return false;
+            int day = int.Parse(m.Groups[1].Value), month = int.Parse(m.Groups[2].Value), year = int.Parse(m.Groups[3].Value);
+            if (year > 2943) year -= 1086;      // บวก 543 ซ้ำสองครั้ง
+            else if (year > 2400) year -= 543;  // ปี พ.ศ.
+            if (month < 1 || month > 12 || day < 1 || day > DateTime.DaysInMonth(year, month)) return false;
+            expiry = new DateTime(year, month, day);
+            return true;
+        }
+
+        private static (string Product, string Remark) SplitExchangeNote(string? note)
+        {
+            var text = note ?? string.Empty;
+            var pm = System.Text.RegularExpressions.Regex.Match(text, @"^\s*\[([^\]]+)\]");
+            var product = pm.Success ? pm.Groups[1].Value.Trim().ToUpperInvariant() : "PRC";
+            var remark = text.Contains('|') ? text[(text.IndexOf('|') + 1)..].Trim() : string.Empty;
+            return (product, remark);
+        }
+
         [HttpPost("exchange/create")]
         public async Task<IActionResult> CreateExchangePost([FromBody] ExchangePostCreateDto dto)
         {
@@ -4905,7 +5311,14 @@ namespace CrBloodBank.Api.Controllers
                     bloodUnit.Status = "PendingExchange";
                 }
 
-                string expStr = dto.ExpiryDate.HasValue ? dto.ExpiryDate.Value.ToString("dd/MM/yyyy") : "-";
+                if (bloodUnit == null && dto.CountedInStock == true)
+                {
+                    var countedError = await ValidateExchangeCountedStockAsync(dto.FromHospitalId,
+                        string.IsNullOrWhiteSpace(dto.ProductCode) ? "PRC" : dto.ProductCode, dto.BloodType);
+                    if (countedError != null) return BadRequest(new { success = false, message = countedError });
+                }
+
+                string expStr = dto.ExpiryDate.HasValue ? FormatExchangeExpiry(dto.ExpiryDate.Value) : "-";
                 var post = new BloodExchangePost
                 {
                     PostType = "OFFER",
@@ -4914,7 +5327,11 @@ namespace CrBloodBank.Api.Controllers
                     SourceHospitalId = dto.FromHospitalId,
                     Status = "OPEN",
                     UrgencyLevel = string.IsNullOrWhiteSpace(dto.UrgencyLevel) ? "NORMAL" : dto.UrgencyLevel.Trim().ToUpperInvariant(),
-                    Note = $"[{(string.IsNullOrWhiteSpace(dto.ProductCode) ? "PRC" : dto.ProductCode.Trim().ToUpperInvariant())}] Exp: {expStr} | {dto.Note?.Trim() ?? string.Empty}",
+                    Note = BuildExchangeNote(
+                        string.IsNullOrWhiteSpace(dto.ProductCode) ? "PRC" : dto.ProductCode.Trim().ToUpperInvariant(),
+                        expStr,
+                        bloodUnit == null && dto.CountedInStock == true,
+                        dto.Note),
                     CreatedAt = DateTime.Now
                 };
                 _context.BloodExchangePosts.Add(post);
@@ -4927,6 +5344,7 @@ namespace CrBloodBank.Api.Controllers
                         BloodUnitId = bloodUnit.Id,
                         BagNumber = bloodUnit.BagNumber,
                         LocationId = dto.FromHospitalId,
+                        UserId = CurrentUserId,
                         ActionType = "ExchangePosted",
                         OldStatus = "Available",
                         NewStatus = "PendingExchange",
@@ -5016,9 +5434,45 @@ namespace CrBloodBank.Api.Controllers
                 if (oldUnit != null && oldUnit.Status != "PendingExchange")
                     return Conflict(new { success = false, message = $"สถานะถุงเลือดเดิมเปลี่ยนไปแล้ว ({oldUnit.Status}) จึงไม่สามารถแก้ไขประกาศนี้ได้ กรุณายกเลิกประกาศแทน" });
 
-                string expStr = dto.ExpiryDate.HasValue ? dto.ExpiryDate.Value.ToString("dd/MM/yyyy") : "-";
+                string expStr = dto.ExpiryDate.HasValue ? FormatExchangeExpiry(dto.ExpiryDate.Value) : "-";
                 var productCode = string.IsNullOrWhiteSpace(dto.ProductCode) ? "PRC" : dto.ProductCode.Trim().ToUpperInvariant();
-                var noteText = $"[{productCode}] Exp: {expStr} | {dto.Note?.Trim() ?? string.Empty}";
+                // เครื่องหมาย "นับในยอดคลัง" ใช้เฉพาะถุงที่ไม่ได้อยู่ในระบบ
+                bool newCountedMarker = newUnit == null && dto.CountedInStock == true;
+                var noteText = BuildExchangeNote(productCode, expStr, newCountedMarker, dto.Note);
+
+                // ตรวจยอดเมื่อเพิ่งติ๊ก "นับในยอดคลัง" หรือเปลี่ยนผลิตภัณฑ์/หมู่เลือด/ถุงของประกาศที่ติ๊กไว้
+                if (newCountedMarker)
+                {
+                    var (prevProduct, _) = SplitExchangeNote(post.Note);
+                    bool countedKeyChanged = !HasExchangeCountedMarker(post.Note) ||
+                        !string.Equals(prevProduct, productCode, StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(post.BloodGroup?.Trim(), dto.BloodType.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                        !string.Equals(oldBagNumber, newBagNumber, StringComparison.OrdinalIgnoreCase);
+                    if (countedKeyChanged)
+                    {
+                        var countedError = await ValidateExchangeCountedStockAsync(post.SourceHospitalId, productCode, dto.BloodType);
+                        if (countedError != null) return BadRequest(new { success = false, message = countedError });
+                    }
+                }
+
+                // ค่าเดิม/ค่าใหม่สำหรับบันทึกประวัติการแก้ไขประกาศ
+                var (oldProduct, oldRemark) = SplitExchangeNote(post.Note);
+                var oldExpiryText = TryParseExchangeExpiry(post.Note, out var oldExpiryDate) ? FormatExchangeExpiry(oldExpiryDate) : null;
+                var newUrgency = string.IsNullOrWhiteSpace(dto.UrgencyLevel) ? "NORMAL" : dto.UrgencyLevel.Trim().ToUpperInvariant();
+                var editChanges = new List<object>();
+                void TrackEdit(string field, string label, string? o, string? n)
+                {
+                    if (!string.Equals(o ?? string.Empty, n ?? string.Empty, StringComparison.Ordinal))
+                        editChanges.Add(new { field, label, oldValue = o, newValue = n });
+                }
+                TrackEdit("bagNumber", "หมายเลขถุง", oldBagNumber, newBagNumber);
+                TrackEdit("bloodGroup", "หมู่เลือด", post.BloodGroup?.Trim().ToUpperInvariant(), dto.BloodType.Trim().ToUpperInvariant());
+                TrackEdit("productCode", "ผลิตภัณฑ์", oldProduct, productCode);
+                TrackEdit("expiryDate", "วันหมดอายุ", oldExpiryText, expStr);
+                TrackEdit("urgencyLevel", "ความเร่งด่วน", post.UrgencyLevel?.Trim().ToUpperInvariant(), newUrgency);
+                TrackEdit("note", "หมายเหตุ", oldRemark, dto.Note?.Trim() ?? string.Empty);
+                TrackEdit("countedInStock", "นับในยอดคลัง (ถุงนอกระบบ)",
+                    HasExchangeCountedMarker(post.Note) ? "ใช่" : "ไม่ใช่", newCountedMarker ? "ใช่" : "ไม่ใช่");
 
                 // Conditional update: ถ้าการจับคู่ชนะการแข่งขันก่อน คำสั่งแก้ไขจะไม่สามารถเปลี่ยนประกาศที่ MATCHED ได้
                 var updated = await _context.BloodExchangePosts
@@ -5037,12 +5491,36 @@ namespace CrBloodBank.Api.Controllers
                     if (newUnit != null) newUnit.Status = "PendingExchange";
                     if (oldUnit != null)
                     {
-                        _context.BloodUnitHistories.Add(new BloodUnitHistory { BloodUnitId = oldUnit.Id, BagNumber = oldUnit.BagNumber, LocationId = post.SourceHospitalId, ActionType = "ExchangePostEdited", OldStatus = "PendingExchange", NewStatus = "Available", Remarks = $"เปลี่ยนหมายเลขถุงเลือดในประกาศ #{id}" });
+                        _context.BloodUnitHistories.Add(new BloodUnitHistory { BloodUnitId = oldUnit.Id, BagNumber = oldUnit.BagNumber, LocationId = post.SourceHospitalId, UserId = CurrentUserId, ActionType = "ExchangePostEdited", OldStatus = "PendingExchange", NewStatus = "Available", Remarks = $"เปลี่ยนหมายเลขถุงเลือดในประกาศ #{id}" });
                     }
                     if (newUnit != null)
                     {
-                        _context.BloodUnitHistories.Add(new BloodUnitHistory { BloodUnitId = newUnit.Id, BagNumber = newUnit.BagNumber, LocationId = post.SourceHospitalId, ActionType = "ExchangePostEdited", OldStatus = "Available", NewStatus = "PendingExchange", Remarks = $"นำถุงเลือดเข้าประกาศ #{id}" });
+                        _context.BloodUnitHistories.Add(new BloodUnitHistory { BloodUnitId = newUnit.Id, BagNumber = newUnit.BagNumber, LocationId = post.SourceHospitalId, UserId = CurrentUserId, ActionType = "ExchangePostEdited", OldStatus = "Available", NewStatus = "PendingExchange", Remarks = $"นำถุงเลือดเข้าประกาศ #{id}" });
                     }
+                }
+
+                // ประวัติการแก้ไขประกาศ (ค่าเดิม/ค่าใหม่ทุกช่อง + ผู้แก้ + เหตุผลถ้ามี) ผูกกับถุงในประกาศ
+                // ประกาศที่ไม่มีระเบียนถุงในระบบจะบันทึกประวัติไม่ได้ (bloodunithistories ต้องมีถุง)
+                var logUnit = newUnit ?? oldUnit;
+                if (editChanges.Count > 0 && logUnit != null)
+                {
+                    _context.BloodUnitHistories.Add(new BloodUnitHistory
+                    {
+                        BloodUnitId = logUnit.Id,
+                        BagNumber = logUnit.BagNumber,
+                        LocationId = post.SourceHospitalId,
+                        UserId = CurrentUserId,
+                        ActionType = "ExchangePostEdit",
+                        OldStatus = logUnit.Status,
+                        NewStatus = logUnit.Status,
+                        Remarks = JsonSerializer.Serialize(new
+                        {
+                            schemaVersion = 1,
+                            postId = id,
+                            reason = NormalizeCorrectionReason(dto.EditReason),
+                            changes = editChanges
+                        }, CorrectionLogJsonOptions)
+                    });
                 }
 
                 await _context.SaveChangesAsync();
@@ -5081,7 +5559,7 @@ namespace CrBloodBank.Api.Controllers
                     return Conflict(new { success = false, message = "ประกาศถูกจับคู่หรือยกเลิกไปแล้ว กรุณาโหลดข้อมูลใหม่" });
 
                 // เก็บเหตุผลไว้ใน Note เพราะ entity ปัจจุบันไม่มีฟิลด์ CancelReason / CancelledAt
-                var auditText = $"[ยกเลิกเมื่อ {cancelledAt:yyyy-MM-dd HH:mm:ss} โดย UserId {CurrentUserId?.ToString() ?? "ไม่ทราบ"}: {dto.Reason.Trim()}]";
+                var auditText = $"[ยกเลิกเมื่อ {cancelledAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} โดย UserId {CurrentUserId?.ToString() ?? "ไม่ทราบ"}: {dto.Reason.Trim()}]";
                 // อัปเดต entity ที่โหลดไว้ใน transaction เพื่อเก็บเหตุผล โดยไม่ต้องพึ่งฟิลด์ที่ไม่มีใน schema ปัจจุบัน
                 post.Status = "CANCELLED";
                 post.Note = (post.Note ?? string.Empty) + " " + auditText;
@@ -5096,6 +5574,7 @@ namespace CrBloodBank.Api.Controllers
                         BloodUnitId = bloodUnit.Id,
                         BagNumber = bloodUnit.BagNumber,
                         LocationId = post.SourceHospitalId,
+                        UserId = CurrentUserId,
                         ActionType = "ExchangePostCancelled",
                         OldStatus = "PendingExchange",
                         NewStatus = "Available",
@@ -5118,6 +5597,35 @@ namespace CrBloodBank.Api.Controllers
         public async Task<IActionResult> MatchExchange(int id, [FromBody] ExchangeMatchDto dto)
         {
             if (dto == null || dto.MatchingHospitalId <= 0 || !CanAccessHospital(dto.MatchingHospitalId)) return ForbiddenScope();
+
+            // อ่านยอดคลังต้นทางก่อนเปิด transaction สำหรับบันทึกประวัติการตัดยอด (EXCHANGE_OUT)
+            var preSourceHospitalId = await _context.BloodExchangePosts.AsNoTracking()
+                .Where(p => p.Id == id).Select(p => (int?)p.SourceHospitalId).FirstOrDefaultAsync();
+            var sourceStockBefore = preSourceHospitalId.HasValue
+                ? await TryReadStockQuantitiesAsync(new[] { preSourceHospitalId.Value, dto.MatchingHospitalId }.Distinct())
+                : null;
+            var exchangeMovements = new List<HospitalStockMovement>();
+
+            // ถุงแลกกลับ: ตรวจข้อมูลพื้นฐานก่อนเปิด transaction
+            var returnBag = dto.ReturnBag;
+            string? returnBagNumber = null, returnBloodType = null, returnProduct = null;
+            if (returnBag != null)
+            {
+                returnBagNumber = (returnBag.BagNumber ?? string.Empty).Trim().ToUpperInvariant();
+                returnBloodType = (returnBag.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+                returnProduct = string.IsNullOrWhiteSpace(returnBag.ProductCode) ? "PRC" : returnBag.ProductCode.Trim().ToUpperInvariant();
+                if (string.IsNullOrEmpty(returnBagNumber) || returnBagNumber.Length > 50)
+                    return BadRequest(new { success = false, message = "กรุณาระบุหมายเลขถุงที่ส่งแลกกลับ" });
+                if (!new[] { "O", "A", "B", "AB" }.Contains(returnBloodType))
+                    return BadRequest(new { success = false, message = "กรุณาเลือกหมู่เลือดของถุงที่ส่งแลกกลับ" });
+                if (!returnBag.ExpiryDate.HasValue)
+                    return BadRequest(new { success = false, message = "กรุณาระบุวันหมดอายุของถุงที่ส่งแลกกลับ" });
+                if (returnBag.ExpiryDate.Value.Date < DateTime.Today)
+                    return BadRequest(new { success = false, message = "ถุงที่ส่งแลกกลับหมดอายุแล้ว" });
+                if (!await _context.BloodProducts.AsNoTracking().AnyAsync(bp => bp.ProductCode == returnProduct))
+                    return BadRequest(new { success = false, message = $"ไม่พบผลิตภัณฑ์ {returnProduct} ในทะเบียน" });
+            }
+
             using var transaction = await _context.Database.BeginTransactionAsync();
             try
             {
@@ -5127,16 +5635,7 @@ namespace CrBloodBank.Api.Controllers
                 if (candidate.SourceHospitalId == dto.MatchingHospitalId) return BadRequest(new { success = false, message = "ไม่สามารถจับคู่ประกาศของโรงพยาบาลตนเองได้" });
 
                 // ประกาศเก่าที่ไม่มีวันหมดอายุจริงต้องแก้ไขก่อนจับคู่ ห้ามสร้างวันหมดอายุสมมติ (+30 วัน)
-                var candidateExpiryMatch = System.Text.RegularExpressions.Regex.Match(
-                    candidate.Note ?? string.Empty,
-                    @"Exp:\s*(\d{2}/\d{2}/\d{4})",
-                    System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                if (!candidateExpiryMatch.Success || !DateTime.TryParseExact(
-                    candidateExpiryMatch.Groups[1].Value,
-                    "dd/MM/yyyy",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.None,
-                    out var candidateExpiryDate))
+                if (!TryParseExchangeExpiry(candidate.Note, out var candidateExpiryDate))
                     return Conflict(new { success = false, message = "ประกาศนี้ไม่มีวันหมดอายุที่ถูกต้อง กรุณาแก้ไขประกาศก่อนจับคู่" });
                 if (candidateExpiryDate.Date < DateTime.Today)
                     return Conflict(new { success = false, message = "ถุงเลือดหมดอายุแล้ว ไม่สามารถจับคู่ได้" });
@@ -5152,6 +5651,9 @@ namespace CrBloodBank.Api.Controllers
 
                 var post = await _context.BloodExchangePosts.AsNoTracking().FirstAsync(p => p.Id == id);
                 var bloodUnit = await _context.BloodUnits.FirstOrDefaultAsync(b => b.BagNumber.ToUpper() == post.BagNumber.ToUpper());
+                // ตัดยอดต้นทางเมื่อถุงอยู่ในระบบ หรือผู้ประกาศยืนยันว่าถุงนอกระบบนับอยู่ในยอดคลังแล้ว
+                bool shouldDeductSourceStock = bloodUnit != null || HasExchangeCountedMarker(post.Note);
+                bool unitCreatedFromPost = bloodUnit == null;
                 if (bloodUnit == null)
                 {
                     // สร้างระเบียนถุงเลือดจากข้อมูลประกาศที่ผ่านการตรวจสอบวันหมดอายุแล้ว
@@ -5179,8 +5681,25 @@ namespace CrBloodBank.Api.Controllers
                     if (bloodUnit.Status != "PendingExchange")
                         return Conflict(new { success = false, message = $"สถานะถุงเลือดเปลี่ยนไปแล้ว ({bloodUnit.Status}) ไม่สามารถจับคู่ได้" });
                     if (bloodUnit.ExpiryDate.Date != candidateExpiryDate.Date)
-                        return Conflict(new { success = false, message = "วันหมดอายุในประกาศไม่ตรงกับข้อมูลถุงเลือดในคลัง ไม่สามารถจับคู่ได้" });
+                        return Conflict(new { success = false, message = $"วันหมดอายุในประกาศ ({FormatExchangeExpiry(candidateExpiryDate)}) ไม่ตรงกับข้อมูลถุงเลือดในคลัง ({FormatExchangeExpiry(bloodUnit.ExpiryDate)}) กรุณาให้โรงพยาบาลต้นทางแก้ไขประกาศ" });
                     bloodUnit.Status = "InTransit";
+                }
+
+                // ตัดยอดคลังต้นทาง 1 ถุง (ถุงออกจากคลังต้นทางเมื่อจับคู่) — ปลายทางได้ยอดเมื่อสแกนรับเข้า
+                var outProduct = (bloodUnit.ProductCode ?? "PRC").Trim().ToUpperInvariant();
+                var outType = (bloodUnit.BloodType ?? string.Empty).Trim().ToUpperInvariant();
+                var outSource = NormalizeStockSource(bloodUnit.Source);
+                var deducted = !shouldDeductSourceStock ? 0 : await _context.Database.ExecuteSqlRawAsync(@"
+                    UPDATE hospital_blood_stocks
+                    SET quantity = GREATEST(0, quantity - 1), last_updated = CURRENT_TIMESTAMP
+                    WHERE hospital_id = {0} AND product_type = {1} AND blood_group = {2} AND source = {3} AND quantity > 0;",
+                    post.SourceHospitalId, outProduct, outType, outSource);
+                if (deducted > 0 && sourceStockBefore != null)
+                {
+                    var key = StockKey(post.SourceHospitalId, outProduct, outType, outSource);
+                    var qty = sourceStockBefore.TryGetValue(key, out var q) ? q : 0;
+                    if (qty > 0)
+                        exchangeMovements.Add(NewStockMovement(post.SourceHospitalId, outProduct, outType, outSource, qty, qty - 1, "EXCHANGE_OUT"));
                 }
 
                 _context.BloodUnitHistories.Add(new BloodUnitHistory
@@ -5188,15 +5707,137 @@ namespace CrBloodBank.Api.Controllers
                     BloodUnitId = bloodUnit.Id,
                     BagNumber = bloodUnit.BagNumber,
                     LocationId = dto.MatchingHospitalId,
+                    UserId = CurrentUserId,
                     ActionType = "ExchangeMatched",
-                    OldStatus = "PendingExchange",
+                    // ถุงนอกระบบ: ระเบียนเพิ่งสร้างจากประกาศ จึงไม่มีสถานะเดิม
+                    OldStatus = unitCreatedFromPost ? null : "PendingExchange",
                     NewStatus = "InTransit",
-                    Remarks = $"จับคู่สลับคลังย่อยสำเร็จ เตรียมส่งมอบจาก รพ.{post.SourceHospitalId} สู่ รพ.{dto.MatchingHospitalId}"
+                    Remarks = (unitCreatedFromPost ? $"ถุงนอกระบบ: สร้างระเบียนถุงจากประกาศ #{id} • " : string.Empty) +
+                        $"จับคู่สลับคลังย่อยสำเร็จ เตรียมส่งมอบจาก รพ.{post.SourceHospitalId} สู่ รพ.{dto.MatchingHospitalId}"
                 });
+
+                // ===== ถุงแลกกลับ: ผู้กดรับส่งถุงของตนกลับให้ผู้ประกาศ =====
+                // สร้างเป็นประกาศอีกแถว (สถานะ MATCHED, ต้นทาง = ผู้กดรับ, ปลายทาง = ผู้ประกาศ) อ้างอิงประกาศเดิมในหมายเหตุ
+                // ผู้ประกาศสแกนรับถุงกลับในแท็บสแกนรับถุงตามขั้นตอนเดิม (ไม่เปลี่ยน schema)
+                int? returnPostId = null;
+                bool returnDeducted = false;
+                if (returnBag != null)
+                {
+                    if (string.Equals(returnBagNumber, post.BagNumber?.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return BadRequest(new { success = false, message = "ถุงที่ส่งแลกกลับต้องไม่ใช่ถุงเดียวกับในประกาศ" });
+                    var returnBagBusy = await _context.BloodExchangePosts.AnyAsync(p =>
+                        p.BagNumber.ToUpper() == returnBagNumber && (p.Status == "OPEN" || p.Status == "MATCHED"));
+                    if (returnBagBusy)
+                        return Conflict(new { success = false, message = $"ถุง {returnBagNumber} มีประกาศแลกเปลี่ยนที่ยังไม่ปิดอยู่แล้ว" });
+
+                    var returnExpiry = returnBag.ExpiryDate!.Value.Date;
+                    var returnUnit = await _context.BloodUnits.FirstOrDefaultAsync(b => b.BagNumber.ToUpper() == returnBagNumber);
+                    bool returnCreated = returnUnit == null;
+                    if (returnCreated && returnBag.CountedInStock == true)
+                    {
+                        var countedError = await ValidateExchangeCountedStockAsync(dto.MatchingHospitalId, returnProduct!, returnBloodType!);
+                        if (countedError != null) return BadRequest(new { success = false, message = $"ถุงแลกกลับ: {countedError}" });
+                    }
+                    bool deductReturn;
+                    if (returnUnit != null)
+                    {
+                        // ถุงที่อยู่ในระบบต้องอยู่ในคลังผู้กดรับ พร้อมใช้ และข้อมูลตรงกับที่กรอก
+                        if (returnUnit.HospitalId != dto.MatchingHospitalId)
+                            return BadRequest(new { success = false, message = $"ถุง {returnBagNumber} ไม่ได้อยู่ในคลังของโรงพยาบาลคุณ" });
+                        if (!string.Equals(returnUnit.Status, "Available", StringComparison.OrdinalIgnoreCase))
+                            return BadRequest(new { success = false, message = $"ถุง {returnBagNumber} ไม่พร้อมใช้งาน (สถานะ: {returnUnit.Status})" });
+                        if (!string.Equals(returnUnit.BloodType?.Trim(), returnBloodType, StringComparison.OrdinalIgnoreCase) ||
+                            !string.Equals(returnUnit.ProductCode?.Trim(), returnProduct, StringComparison.OrdinalIgnoreCase) ||
+                            returnUnit.ExpiryDate.Date != returnExpiry)
+                            return BadRequest(new { success = false, message = $"ข้อมูลถุงแลกกลับไม่ตรงกับคลัง (ในคลัง: {returnUnit.ProductCode} หมู่ {returnUnit.BloodType} หมดอายุ {FormatExchangeExpiry(returnUnit.ExpiryDate)})" });
+                        returnUnit.Status = "InTransit";
+                        deductReturn = true;
+                    }
+                    else
+                    {
+                        returnUnit = new BloodUnit
+                        {
+                            BagNumber = returnBagNumber!,
+                            BloodType = returnBloodType!,
+                            ProductCode = returnProduct!,
+                            Status = "InTransit",
+                            HospitalId = dto.MatchingHospitalId,
+                            ExpiryDate = returnExpiry
+                        };
+                        _context.BloodUnits.Add(returnUnit);
+                        deductReturn = returnBag.CountedInStock == true;
+                    }
+
+                    var returnPost = new BloodExchangePost
+                    {
+                        PostType = "OFFER",
+                        BloodGroup = returnBloodType!,
+                        BagNumber = returnBagNumber,
+                        SourceHospitalId = dto.MatchingHospitalId,
+                        TargetHospitalId = post.SourceHospitalId,
+                        Status = "MATCHED",
+                        UrgencyLevel = string.IsNullOrWhiteSpace(post.UrgencyLevel) ? "NORMAL" : post.UrgencyLevel,
+                        Note = BuildExchangeNote(returnProduct!, FormatExchangeExpiry(returnExpiry),
+                            returnUnit.Id == 0 && returnBag.CountedInStock == true, $"แลกกลับประกาศ #{id}"),
+                        // ใช้เวลาท้องถิ่นเหมือน exchange/create (ค่าเริ่มต้นของ model เป็น UTC)
+                        CreatedAt = matchedAt,
+                        MatchedAt = matchedAt
+                    };
+                    _context.BloodExchangePosts.Add(returnPost);
+                    await _context.SaveChangesAsync();
+                    returnPostId = returnPost.Id;
+
+                    var rProduct = returnProduct!;
+                    var rType = returnBloodType!;
+                    var rSource = NormalizeStockSource(returnUnit.Source);
+                    if (deductReturn)
+                    {
+                        var rows = await _context.Database.ExecuteSqlRawAsync(@"
+                            UPDATE hospital_blood_stocks
+                            SET quantity = GREATEST(0, quantity - 1), last_updated = CURRENT_TIMESTAMP
+                            WHERE hospital_id = {0} AND product_type = {1} AND blood_group = {2} AND source = {3} AND quantity > 0;",
+                            dto.MatchingHospitalId, rProduct, rType, rSource);
+                        returnDeducted = rows > 0;
+                        if (returnDeducted && sourceStockBefore != null)
+                        {
+                            var key = StockKey(dto.MatchingHospitalId, rProduct, rType, rSource);
+                            var qty = sourceStockBefore.TryGetValue(key, out var q) ? q : 0;
+                            if (qty > 0)
+                                exchangeMovements.Add(NewStockMovement(dto.MatchingHospitalId, rProduct, rType, rSource, qty, qty - 1, "EXCHANGE_OUT"));
+                        }
+                    }
+
+                    _context.BloodUnitHistories.Add(new BloodUnitHistory
+                    {
+                        BloodUnitId = returnUnit.Id,
+                        BagNumber = returnUnit.BagNumber,
+                        LocationId = post.SourceHospitalId,
+                        UserId = CurrentUserId,
+                        ActionType = "ExchangeMatched",
+                        OldStatus = returnCreated ? null : "Available",
+                        NewStatus = "InTransit",
+                        Remarks = (returnCreated ? "ถุงนอกระบบ: สร้างระเบียนถุงจากข้อมูลแลกกลับ • " : string.Empty) + $"ส่งถุงแลกกลับประกาศ #{id} (รายการ #{returnPost.Id}) จาก รพ.{dto.MatchingHospitalId} สู่ รพ.{post.SourceHospitalId}"
+                    });
+                }
 
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
-                return Ok(new { success = true, message = "จับคู่สำเร็จ ระบบเตรียมการขนส่ง" });
+                await TryLogStockMovementsAsync(exchangeMovements);
+                var matchMessage = deducted > 0
+                    ? "จับคู่สำเร็จ ระบบเตรียมการขนส่ง (ตัดยอดคลังต้นทางแล้ว ปลายทางสแกนรับเข้าคลังเมื่อได้รับถุง)"
+                    : "จับคู่สำเร็จ ระบบเตรียมการขนส่ง (ถุงนี้ไม่ได้นับในยอดคลังต้นทาง จึงไม่ตัดยอด ปลายทางสแกนรับเข้าคลังเมื่อได้รับถุง)";
+                if (returnPostId.HasValue)
+                    matchMessage += returnDeducted
+                        ? $" และบันทึกถุงแลกกลับ {returnBagNumber} แล้ว (ตัดยอดคลังของคุณ 1 ถุง ผู้ประกาศสแกนรับเมื่อได้รับถุง)"
+                        : $" และบันทึกถุงแลกกลับ {returnBagNumber} แล้ว (ไม่ตัดยอดคลังของคุณ ผู้ประกาศสแกนรับเมื่อได้รับถุง)";
+                return Ok(new
+                {
+                    success = true,
+                    sourceStockDeducted = deducted > 0,
+                    returnPostId,
+                    returnStockDeducted = returnDeducted,
+                    message = matchMessage
+                });
             }
             catch (Exception ex)
             {
@@ -5276,7 +5917,7 @@ namespace CrBloodBank.Api.Controllers
                     CreatedAt = DateTime.Now
                 });
 
-                await AddTimelineLogAsync(request.Id, "Rejected", $"ปฏิเสธคำขอเบิกโลหิต (สาเหตุ: {dto.Reason})");
+                await AddTimelineLogAsync(request.Id, "Rejected", $"ปฏิเสธคำขอเบิกโลหิต (สาเหตุ: {dto.Reason})", CurrentUserId);
 
                 var targetUsers = await _context.Users
                     .Where(u => u.HospitalId == request.RequestingHospitalId)
@@ -6436,6 +7077,16 @@ namespace CrBloodBank.Api.Controllers
             public string? ExpectedStatus { get; set; }
         }
 
+        public class TransfusionCorrectionDto
+        {
+            public string? PatientId { get; set; }
+            public string? PatientName { get; set; }
+            public string? Ward { get; set; }
+            public decimal? HbLevel { get; set; }
+            public decimal? HctLevel { get; set; }
+            public string? Reason { get; set; }
+        }
+
         public class IntakeCorrectionDto
         {
             public string? BagNumber { get; set; }
@@ -6515,6 +7166,8 @@ namespace CrBloodBank.Api.Controllers
             public int FromHospitalId { get; set; }
             public string Note { get; set; }
             public string UrgencyLevel { get; set; }
+            // ถุงที่ไม่ได้อยู่ในระบบ: นับอยู่ในยอดคลังแล้วหรือไม่ (ใช้ตัดสินว่าจะตัดยอดตอนจับคู่)
+            public bool? CountedInStock { get; set; }
         }
 
         public class ExchangePostEditDto
@@ -6525,6 +7178,10 @@ namespace CrBloodBank.Api.Controllers
             public DateTime? ExpiryDate { get; set; }
             public string? Note { get; set; }
             public string? UrgencyLevel { get; set; }
+            // เหตุผลการแก้ไข (ไม่บังคับ) — เก็บในประวัติการแก้ไขประกาศ
+            public string? EditReason { get; set; }
+            // ถุงที่ไม่ได้อยู่ในระบบ: นับอยู่ในยอดคลังแล้วหรือไม่ (ใช้ตัดสินว่าจะตัดยอดตอนจับคู่)
+            public bool? CountedInStock { get; set; }
         }
 
         public class ExchangePostCancelDto
@@ -6535,6 +7192,18 @@ namespace CrBloodBank.Api.Controllers
         public class ExchangeMatchDto
         {
             public int MatchingHospitalId { get; set; }
+            // ถุงที่โรงพยาบาลผู้กดรับส่งกลับให้ผู้ประกาศ (แลกหนึ่งต่อหนึ่ง) — ไม่ส่งมา = รับอย่างเดียว
+            public ExchangeReturnBagDto? ReturnBag { get; set; }
+        }
+
+        public class ExchangeReturnBagDto
+        {
+            public string BagNumber { get; set; } = string.Empty;
+            public string BloodType { get; set; } = string.Empty;
+            public string? ProductCode { get; set; }
+            public DateTime? ExpiryDate { get; set; }
+            // ถุงที่ไม่ได้อยู่ในระบบ: นับอยู่ในยอดคลังแล้วหรือไม่ (ใช้ตัดสินว่าจะตัดยอดผู้ส่งกลับ)
+            public bool? CountedInStock { get; set; }
         }
 
         public class MinStockUpdateRequest
