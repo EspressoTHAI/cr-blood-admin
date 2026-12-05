@@ -2,6 +2,9 @@ import { apiFetch } from "../api/apiClient";
 import Icon from "../components/Icon";
 import { useState, useEffect } from "react";
 
+// ข้อความมาตรฐานเมื่อปฏิเสธประวัติแพ้เลือด (ตรงกับข้อมูลที่บันทึกอยู่เดิม)
+const ALLERGY_DENY_TEXT = "ปฏิเสธการแพ้เลือด";
+
 function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
   // --- MODULE 1 (v2.0): State สำหรับประเภทการขอเบิก ('patient' | 'stock') ---
   const [requestType, setRequestType] = useState("patient");
@@ -14,6 +17,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
     hb: "",
     hct: "",
     allergyHistory: "",
+    allergyStatus: "", // "deny" = ปฏิเสธการแพ้เลือด, "has" = มีประวัติ (กรอกรายละเอียดใน allergyHistory)
     urgency: "Normal",
     bloodType: "O",
     rhFactor: "Positive",
@@ -223,6 +227,16 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
         return;
       }
 
+      // ประวัติการแพ้เลือด: บังคับเลือก และต้องระบุรายละเอียดเมื่อมีประวัติ
+      if (!requestForm.allergyStatus) {
+        showToast("⚠️ กรุณาเลือกประวัติการแพ้เลือด (ปฏิเสธ หรือ มีประวัติ)");
+        return;
+      }
+      if (requestForm.allergyStatus === "has" && !requestForm.allergyHistory.trim()) {
+        showToast("⚠️ กรุณาระบุรายละเอียดประวัติการแพ้เลือด");
+        return;
+      }
+
       if (hasDuplicateDonors()) {
         showToast("⚠️ พบรายชื่อญาติผู้บริจาคโลหิตซ้ำกัน กรุณาตรวจสอบข้อมูล");
         return;
@@ -303,7 +317,11 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
           ? parseFloat(requestForm.hct)
           : null,
       allergyHistory:
-        requestType === "patient" ? requestForm.allergyHistory.trim() : null,
+        requestType === "patient"
+          ? requestForm.allergyStatus === "deny"
+            ? ALLERGY_DENY_TEXT
+            : requestForm.allergyHistory.trim()
+          : null,
       requestReason: finalReason,
       urgency: requestForm.urgency,
       bloodType: requestForm.bloodType,
@@ -341,6 +359,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
           hb: "",
           hct: "",
           allergyHistory: "",
+          allergyStatus: "",
           urgency: "Normal",
           bloodType: "O",
           rhFactor: "Positive",
@@ -643,24 +662,67 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 ** กรอก Hemoglobin หรือ Hematocrit อย่างน้อย 1 ช่อง (กรอกทั้งสองช่องได้)
               </div>
 
-              {/* MODULE 2 (v2.0): Allergy History Input */}
+              {/* MODULE 2 (v2.0): Allergy History — เลือก ปฏิเสธ / มีประวัติ (มีประวัติต้องระบุรายละเอียด) */}
               <div className="input-block" style={{ marginTop: "15px" }}>
                 <label style={{ color: "#b45309", fontWeight: "bold" }}>
-                  <><Icon name="warning" size={18} /> ประวัติการแพ้เลือด / Blood Transfusion Reaction (ถ้ามี)</>
+                  <><Icon name="warning" size={18} /> ประวัติการแพ้เลือด / Blood Transfusion Reaction <span style={{ color: "#dc2626" }}>*</span></>
                 </label>
-                <input
-                  type="text"
-                  placeholder="ระบุประวัติการแพ้เลือด หรือระบุ 'ปฏิเสธประวัติแพ้เลือด'"
-                  value={requestForm.allergyHistory}
-                  onChange={(e) =>
-                    setRequestForm({
-                      ...requestForm,
-                      allergyHistory: e.target.value,
-                    })
-                  }
-                  className="form-control-modern"
-                  style={{ border: "1px solid #fcd34d", background: "#fffbeb" }}
-                />
+                <div role="radiogroup" aria-label="ประวัติการแพ้เลือด" style={{ display: "flex", flexWrap: "wrap", gap: "10px" }}>
+                  {[
+                    { value: "deny", label: ALLERGY_DENY_TEXT },
+                    { value: "has", label: "มีประวัติการแพ้เลือด" },
+                  ].map((option) => {
+                    const active = requestForm.allergyStatus === option.value;
+                    return (
+                      <label
+                        key={option.value}
+                        style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "8px",
+                          padding: "9px 14px",
+                          border: `1px solid ${active ? (option.value === "has" ? "#f59e0b" : "#16a34a") : "#cbd5e1"}`,
+                          borderRadius: "8px",
+                          background: active ? (option.value === "has" ? "#fffbeb" : "#f0fdf4") : "#fff",
+                          color: "#1e293b",
+                          fontWeight: active ? 700 : 500,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <input
+                          type="radio"
+                          name="allergyStatus"
+                          value={option.value}
+                          checked={active}
+                          onChange={() =>
+                            setRequestForm({
+                              ...requestForm,
+                              allergyStatus: option.value,
+                              allergyHistory: option.value === "has" ? requestForm.allergyHistory : "",
+                            })
+                          }
+                        />
+                        {option.label}
+                      </label>
+                    );
+                  })}
+                </div>
+                {requestForm.allergyStatus === "has" && (
+                  <input
+                    type="text"
+                    placeholder="ระบุรายละเอียดการแพ้เลือด เช่น ชนิดผลิตภัณฑ์ อาการ และวันที่เกิด"
+                    value={requestForm.allergyHistory}
+                    maxLength={500}
+                    onChange={(e) =>
+                      setRequestForm({
+                        ...requestForm,
+                        allergyHistory: e.target.value,
+                      })
+                    }
+                    className="form-control-modern"
+                    style={{ marginTop: "10px", border: "1px solid #fcd34d", background: "#fffbeb" }}
+                  />
+                )}
               </div>
             </>
           ) : (

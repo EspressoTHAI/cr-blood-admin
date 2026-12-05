@@ -36,3 +36,9 @@
   .rem-overlay .rem-grid, .rem-overlay .rem-donor .rem-grid { grid-template-columns: minmax(0, 1fr); }
   .rem-overlay .rem-span-2 { grid-column: auto; }
 }
+/* ตัวเลือกประวัติการแพ้เลือด */
+.rem-overlay .rem-choice { display: flex; flex-wrap: wrap; gap: 8px; }
+.rem-overlay .rem-choice-item { display: inline-flex; align-items: center; gap: 7px; padding: 8px 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #1e293b; font-weight: 500; cursor: pointer; }
+.rem-overlay .rem-choice-deny { border-color: #16a34a; background: #f0fdf4; font-weight: 700; }
+.rem-overlay .rem-choice-has { border-color: #f59e0b; background: #fffbeb; font-weight: 700; }
+.rem-overlay .rem-choice + input { margin-top: 8px; }

@@ -44,6 +44,11 @@ const emptyDonor = () => ({
   status: "Waiting",
 });
 
+// ประวัติการแพ้เลือด: เลือก ปฏิเสธ / มีประวัติ (เหมือนฟอร์มขอเลือด)
+const ALLERGY_DENY_TEXT = "ปฏิเสธการแพ้เลือด";
+// รองรับข้อมูลเก่าที่พิมพ์เอง เช่น "ปฎิเสธการแพ้เลือด" (สะกดผิด)
+const isAllergyDenyText = (value) => /^\s*(ปฏิเสธ|ปฎิเสธ)/.test(String(value ?? ""));
+
 export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onChanged, showToast }) {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
@@ -71,7 +76,8 @@ export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onCha
           diagnosis: req.diagnosis || "",
           hb: req.hbLevel ?? "",
           hct: req.hctLevel ?? "",
-          allergyHistory: req.allergyHistory || "",
+          allergyStatus: isAllergyDenyText(req.allergyHistory) ? "deny" : String(req.allergyHistory ?? "").trim() ? "has" : "",
+          allergyHistory: isAllergyDenyText(req.allergyHistory) ? "" : req.allergyHistory || "",
           urgency: req.urgency || "Normal",
           bloodType: req.bloodType || "O",
           productCode: req.productCode || "",
@@ -128,6 +134,14 @@ export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onCha
   const canEdit = Boolean(policy?.canEdit);
   const isPatient = String(original?.requestType || "Patient").toLowerCase() !== "stock";
   const locked = (field) => busy || !canEdit || !editable.has(field);
+  // ค่าที่ส่งไปบันทึก: ปฏิเสธ → ข้อความมาตรฐาน (คงค่าเดิมถ้าเดิมเป็นปฏิเสธอยู่แล้ว เพื่อไม่นับเป็นการแก้ไข)
+  // มีประวัติ → รายละเอียดที่กรอก, ยังไม่เลือก (ใบเก่าที่ว่าง) → คงค่าเดิม
+  const allergyValue = () => {
+    if (form.allergyStatus === "deny")
+      return isAllergyDenyText(original?.allergyHistory) ? original.allergyHistory : ALLERGY_DENY_TEXT;
+    if (form.allergyStatus === "has") return String(form.allergyHistory ?? "").trim();
+    return original?.allergyHistory || "";
+  };
   const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
   const updateDonor = (index, field, value) =>
     setDonors((prev) => prev.map((d, i) => (i === index ? { ...d, [field]: value } : d)));
@@ -178,6 +192,10 @@ export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onCha
           return;
         }
       }
+      if (form.allergyStatus === "has" && !String(form.allergyHistory ?? "").trim()) {
+        setError("กรุณาระบุรายละเอียดประวัติการแพ้เลือด");
+        return;
+      }
       const filledDonors = donors.filter((d) => d.relativeName.trim());
       const names = filledDonors.map((d) => d.relativeName.trim().toLowerCase());
       if (new Set(names).size !== names.length) {
@@ -205,7 +223,7 @@ export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onCha
       diagnosis: isPatient ? form.diagnosis : null,
       hbLevel: isPatient ? toNumberOrNull(form.hb) : null,
       hctLevel: isPatient ? toNumberOrNull(form.hct) : null,
-      allergyHistory: isPatient ? form.allergyHistory : null,
+      allergyHistory: isPatient ? allergyValue() : null,
       requestReason: finalStockReason,
       urgency: form.urgency,
       bloodType: form.bloodType,
@@ -294,10 +312,29 @@ export default function RequestEditModal({ apiBaseUrl, requestId, onClose, onCha
                     <span>Hematocrit (%)</span>
                     <input className="form-control-modern" type="number" step="0.1" min="0" max="80" value={form.hct} onChange={update("hct")} disabled={locked("hctLevel")} />
                   </label>
-                  <label className="rem-field rem-span-2">
-                    <span>ประวัติแพ้</span>
-                    <input className="form-control-modern" value={form.allergyHistory} onChange={update("allergyHistory")} disabled={locked("allergyHistory")} />
-                  </label>
+                  <div className="rem-field rem-span-2">
+                    <span>ประวัติการแพ้เลือด</span>
+                    <div className="rem-choice" role="radiogroup" aria-label="ประวัติการแพ้เลือด">
+                      {[
+                        { value: "deny", label: ALLERGY_DENY_TEXT },
+                        { value: "has", label: "มีประวัติการแพ้เลือด" },
+                      ].map((option) => (
+                        <label key={option.value} className={form.allergyStatus === option.value ? `rem-choice-item rem-choice-${option.value}` : "rem-choice-item"}>
+                          <input
+                            type="radio"
+                            name="rem-allergy-status"
+                            checked={form.allergyStatus === option.value}
+                            disabled={locked("allergyHistory")}
+                            onChange={() => setForm((prev) => ({ ...prev, allergyStatus: option.value }))}
+                          />
+                          {option.label}
+                        </label>
+                      ))}
+                    </div>
+                    {form.allergyStatus === "has" && (
+                      <input className="form-control-modern" value={form.allergyHistory} onChange={update("allergyHistory")} disabled={locked("allergyHistory")} maxLength={500} placeholder="ระบุรายละเอียดการแพ้เลือด" />
+                    )}
+                  </div>
                 </div>
                 <div className="rem-hint">** กรอก Hemoglobin หรือ Hematocrit อย่างน้อย 1 ช่อง</div>
               </section>
