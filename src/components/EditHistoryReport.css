@@ -1,0 +1,48 @@
+/* รายงานประวัติการแก้ไข — scope ทั้งหมดด้วย .ehr-root */
+.ehr-root { --ehr-ink: #1e293b; --ehr-muted: #64748b; --ehr-line: #e2e8f0; display: grid; gap: 16px; min-width: 0; color: var(--ehr-ink); }
+.ehr-root .ehr-heading p { margin: 6px 0 0; padding: 10px 12px; border-left: 3px solid #5b7190; border-radius: 6px; background: #f4f7fa; color: #334155; font-size: 13px; line-height: 1.55; }
+.ehr-root .ehr-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; padding: 14px; border: 1px solid var(--ehr-line); border-radius: 10px; background: #f8fafc; }
+.ehr-root .ehr-filters label { display: grid; gap: 5px; min-width: 150px; color: #475569; font-size: 12px; font-weight: 600; }
+.ehr-root .ehr-filters input, .ehr-root .ehr-filters select { min-height: 38px; padding: 7px 9px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: var(--ehr-ink); font: inherit; font-size: 13px; }
+.ehr-root .ehr-filters button { display: inline-flex; align-items: center; gap: 6px; min-height: 38px; padding: 8px 13px; border: 1px solid #1d4ed8; border-radius: 7px; background: #1d4ed8; color: #fff; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+.ehr-root .ehr-filters button.ehr-secondary { border-color: #cbd5e1; background: #fff; color: #334155; }
+.ehr-root .ehr-filters button:disabled { opacity: .55; cursor: not-allowed; }
+.ehr-root .ehr-error { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid #fecaca; border-radius: 9px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+.ehr-root .ehr-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.ehr-root .ehr-card { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 14px; border: 1px solid var(--ehr-line); border-top: 3px solid #94a3b8; border-radius: 12px; background: #fff; }
+.ehr-root .ehr-card > span { display: flex; align-items: center; gap: 6px; color: #475569; font-size: 12px; font-weight: 600; }
+.ehr-root .ehr-card strong { font-size: 20px; line-height: 1.2; }
+.ehr-root .ehr-card small { color: var(--ehr-muted); font-size: 11px; }
+.ehr-root .ehr-card-total { border-top-color: #1d4ed8; }
+.ehr-root .ehr-card-request, .ehr-root .ehr-tag-request { --ehr-accent: #2563eb; }
+.ehr-root .ehr-card-bag, .ehr-root .ehr-tag-bag { --ehr-accent: #b91c1c; }
+.ehr-root .ehr-card-shipping, .ehr-root .ehr-tag-shipping { --ehr-accent: #c05621; }
+.ehr-root .ehr-card-reorder, .ehr-root .ehr-tag-reorder { --ehr-accent: #7c3aed; }
+.ehr-root .ehr-card-intake, .ehr-root .ehr-tag-intake { --ehr-accent: #0f766e; }
+.ehr-root .ehr-card-transfusion, .ehr-root .ehr-tag-transfusion { --ehr-accent: #be185d; }
+.ehr-root .ehr-card-exchange, .ehr-root .ehr-tag-exchange { --ehr-accent: #0369a1; }
+.ehr-root .ehr-card-stock, .ehr-root .ehr-tag-stock { --ehr-accent: #4d7c0f; }
+.ehr-root .ehr-card[class*="ehr-card-"]:not(.ehr-card-total) { border-top-color: var(--ehr-accent, #94a3b8); }
+.ehr-root .ehr-panel, .ehr-root .ehr-limitations { min-width: 0; padding: 18px; border: 1px solid var(--ehr-line); border-radius: 12px; background: #fff; }
+.ehr-root .ehr-panel h3, .ehr-root .ehr-limitations h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; font-size: 16px; }
+.ehr-root .ehr-table-scroll { overflow-x: auto; border: 1px solid var(--ehr-line); border-radius: 10px; }
+.ehr-root .ehr-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ehr-root .ehr-table-items { min-width: 1000px; }
+.ehr-root .ehr-table th, .ehr-root .ehr-table td { padding: 9px 10px; border-bottom: 1px solid #edf1f5; text-align: left; vertical-align: top; }
+.ehr-root .ehr-table thead th { background: #f5f8fc; color: #475569; font-weight: 700; white-space: nowrap; }
+.ehr-root .ehr-table tbody tr:hover td { background: #f8fafc; }
+.ehr-root .ehr-number { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ehr-root .ehr-nowrap { white-space: nowrap; }
+.ehr-root .ehr-tag { display: inline-block; margin-bottom: 3px; padding: 2px 8px; border: 1px solid var(--ehr-accent, #94a3b8); border-radius: 99px; color: var(--ehr-accent, #334155); font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+.ehr-root .ehr-action { display: block; font-weight: 600; }
+.ehr-root .ehr-sub { display: block; color: var(--ehr-muted); font-size: 11px; font-weight: 400; }
+.ehr-root .ehr-changes { min-width: 260px; }
+.ehr-root .ehr-changes ul { margin: 0; padding-left: 16px; line-height: 1.6; }
+.ehr-root .ehr-changes .ehr-masked { color: #7c2d12; }
+.ehr-root .ehr-arrow { color: #94a3b8; }
+.ehr-root .ehr-reason { min-width: 160px; max-width: 280px; color: #334155; line-height: 1.5; }
+.ehr-root .ehr-warning { margin-bottom: 10px; padding: 10px 12px; border: 1px solid #f1dfad; border-radius: 9px; background: #fff9e9; color: #755715; font-size: 12px; }
+.ehr-root .ehr-limitations { border-color: #e7d9b0; background: #fffbef; }
+.ehr-root .ehr-limitations ul { margin: 0; padding-left: 20px; color: #5b4a17; font-size: 13px; line-height: 1.6; }
+.ehr-root .ehr-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 28px 16px; color: var(--ehr-muted); text-align: center; font-size: 13px; }
+.ehr-root .ehr-loading { padding: 16px; color: var(--ehr-muted); text-align: center; }

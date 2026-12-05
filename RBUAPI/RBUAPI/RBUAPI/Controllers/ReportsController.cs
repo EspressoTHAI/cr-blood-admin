@@ -2694,6 +2694,329 @@ namespace CrBloodBank.Api.Controllers
         private const string ReorderDateFormat = "yyyy-MM-dd HH:mm:ss";
         private const int ReorderMaxPerRequest = 3;
 
+        // ============================================================
+        // รายงานประวัติการแก้ไข (อ่านอย่างเดียว)
+        // รวมจาก 3 แหล่ง: blood_request_logs (ใบคำขอ), bloodunithistories (ถุง), hospital_stock_movements (ปรับยอด)
+        // - กรองวันที่/โรงพยาบาล/ประเภทใน SQL, จำกัด 2000 แถว, ส่ง isTruncated
+        // - ไม่แสดงค่าของชื่อผู้ป่วย / HN / การวินิจฉัย / ประวัติแพ้ / ข้อมูลญาติ (แสดงแค่ว่ามีการแก้ไข)
+        // ============================================================
+        private static readonly Dictionary<string, (string Category, string ActionLabel)> EditHistoryActions = new()
+        {
+            ["Edit"] = ("request", "แก้ไขใบคำขอ"),
+            ["BagReplace"] = ("bag", "เปลี่ยนถุงในใบคำขอ"),
+            ["BagRemove"] = ("bag", "เอาถุงออกจากใบคำขอ"),
+            ["ShippingUndo"] = ("shipping", "ยกเลิกการส่งขนส่ง"),
+            ["Reorder"] = ("reorder", "Re-order ต่อเวลารับเลือด"),
+            ["IntakeCorrection"] = ("intake", "แก้ไขข้อมูลรับเข้าคลัง"),
+            ["TransfuseCorrection"] = ("transfusion", "แก้ไขบันทึกการใช้เลือด"),
+            ["TransfuseUndo"] = ("transfusion", "ยกเลิกการบันทึกใช้เลือด"),
+            ["ExchangePostEdit"] = ("exchange", "แก้ไขประกาศแลกเปลี่ยน"),
+            ["ExchangePostCancelled"] = ("exchange", "ยกเลิกประกาศแลกเปลี่ยน"),
+            ["ADJUST"] = ("stock", "ปรับยอดคลัง"),
+        };
+        private static readonly (string Key, string Label)[] EditHistoryCategories =
+        {
+            ("request", "ใบคำขอ"), ("bag", "ถุงในใบคำขอ"), ("shipping", "การส่งขนส่ง"), ("reorder", "Re-order"),
+            ("intake", "รับเข้าคลัง"), ("transfusion", "บันทึกการใช้เลือด"), ("exchange", "แลกเปลี่ยนเลือด"), ("stock", "ปรับยอดคลัง"),
+        };
+        private static readonly string[] EditHistoryRequestActions = { "Edit", "BagReplace", "BagRemove", "ShippingUndo", "Reorder" };
+        private static readonly string[] EditHistoryUnitActions = { "IntakeCorrection", "TransfuseCorrection", "TransfuseUndo", "ExchangePostEdit", "ExchangePostCancelled" };
+        private static readonly HashSet<string> EditHistoryMaskedFields = new(StringComparer.OrdinalIgnoreCase)
+            { "patientName", "diagnosis", "patientId", "hn", "allergyHistory", "donors" };
+
+        private sealed record EditHistoryChange(string Label, string? OldValue, string? NewValue, bool Masked);
+
+        private static string? EditJsonText(System.Text.Json.JsonElement element) => element.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.String => element.GetString(),
+            System.Text.Json.JsonValueKind.Number => element.GetRawText(),
+            System.Text.Json.JsonValueKind.True => "ใช่",
+            System.Text.Json.JsonValueKind.False => "ไม่ใช่",
+            System.Text.Json.JsonValueKind.Null or System.Text.Json.JsonValueKind.Undefined => null,
+            _ => element.GetRawText()
+        };
+
+        private static string? EditJsonProp(System.Text.Json.JsonElement root, string name) =>
+            root.ValueKind == System.Text.Json.JsonValueKind.Object && root.TryGetProperty(name, out var value) ? EditJsonText(value) : null;
+
+        // อ่านรายละเอียดจาก log (JSON) เป็นรายการช่องที่เปลี่ยน + เหตุผล + เลขอ้างอิง โดยปกปิดข้อมูลผู้ป่วย
+        private static (List<EditHistoryChange> Changes, string? Reason, string? Reference) ParseEditHistoryDetail(string action, string? raw, string? bagNumber)
+        {
+            var changes = new List<EditHistoryChange>();
+            string? reason = null;
+            string? reference = string.IsNullOrWhiteSpace(bagNumber) ? null : $"ถุง {bagNumber}";
+            if (action == "ExchangePostCancelled")
+            {
+                // หมายเหตุแบบข้อความ: "ยกเลิกประกาศ #id: เหตุผล"
+                var m = System.Text.RegularExpressions.Regex.Match(raw ?? string.Empty, @"#(\d+)\s*:\s*(.*)$");
+                if (m.Success) { reason = m.Groups[2].Value.Trim(); reference = $"ประกาศ #{m.Groups[1].Value} · {reference}"; }
+                return (changes, reason, reference);
+            }
+            if (string.IsNullOrWhiteSpace(raw) || !raw.TrimStart().StartsWith("{"))
+                return (changes, null, reference);
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(raw);
+                var root = doc.RootElement;
+                reason = EditJsonProp(root, "reason");
+                switch (action)
+                {
+                    case "BagReplace":
+                        changes.Add(new EditHistoryChange("หมายเลขถุง", EditJsonProp(root, "oldBagNumber"), EditJsonProp(root, "newBagNumber"), false));
+                        break;
+                    case "BagRemove":
+                        changes.Add(new EditHistoryChange("ถุงที่เอาออก", null, EditJsonProp(root, "bagNumber"), false));
+                        changes.Add(new EditHistoryChange("จำนวนอนุมัติ", EditJsonProp(root, "approvedBefore"), EditJsonProp(root, "approvedAfter"), false));
+                        break;
+                    case "ShippingUndo":
+                        if (root.TryGetProperty("bagNumbers", out var bags) && bags.ValueKind == System.Text.Json.JsonValueKind.Array)
+                            changes.Add(new EditHistoryChange("ถุงที่ยกเลิกการส่ง", null,
+                                string.Join(", ", bags.EnumerateArray().Select(EditJsonText).Where(x => !string.IsNullOrWhiteSpace(x))), false));
+                        break;
+                    case "Reorder":
+                        changes.Add(new EditHistoryChange("กำหนดรับเลือด", EditJsonProp(root, "previousDeadline"), EditJsonProp(root, "newDeadline"), false));
+                        var no = EditJsonProp(root, "reorderNo");
+                        var hours = EditJsonProp(root, "extendHours");
+                        reason = $"ครั้งที่ {no ?? "-"} ต่อเวลา {hours ?? "-"} ชม.";
+                        break;
+                    case "TransfuseUndo":
+                        // ไม่อ่าน originalRemarks (มี HN / ชื่อผู้ป่วย)
+                        changes.Add(new EditHistoryChange("สถานะถุง", "ใช้แล้ว", "กลับเข้าคลัง (คืนยอด 1 ถุง)", false));
+                        break;
+                    default:
+                        if (action == "ExchangePostEdit")
+                        {
+                            var postId = EditJsonProp(root, "postId");
+                            if (postId != null) reference = $"ประกาศ #{postId} · {reference}";
+                        }
+                        if (root.TryGetProperty("changes", out var list) && list.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            foreach (var item in list.EnumerateArray())
+                            {
+                                var field = EditJsonProp(item, "field") ?? string.Empty;
+                                var label = EditJsonProp(item, "label") ?? field;
+                                if (string.Equals(field, "donors", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    int Count(string name) => item.TryGetProperty(name, out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array ? arr.GetArrayLength() : 0;
+                                    changes.Add(new EditHistoryChange(label, null, $"เพิ่ม {Count("added")} / แก้ไข {Count("updated")} / ลบ {Count("removed")} รายการ", true));
+                                }
+                                else if (EditHistoryMaskedFields.Contains(field))
+                                    changes.Add(new EditHistoryChange(label, null, null, true));
+                                else
+                                    changes.Add(new EditHistoryChange(label, EditJsonProp(item, "oldValue"), EditJsonProp(item, "newValue"), false));
+                            }
+                        }
+                        break;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // log รูปแบบอื่น: ไม่แสดงรายละเอียด (กันข้อมูลผู้ป่วยหลุด)
+            }
+            return (changes, reason, reference);
+        }
+
+        [HttpGet("edit-history")]
+        public async Task<IActionResult> GetEditHistoryReport(
+            [FromQuery] DateTime? startDate,
+            [FromQuery] DateTime? endDate,
+            [FromQuery] int? hospitalId,
+            [FromQuery] string? category,
+            [FromQuery] int? limit,
+            CancellationToken cancellationToken)
+        {
+            if (startDate.HasValue && endDate.HasValue && startDate.Value.Date > endDate.Value.Date)
+                return BadRequest(new { success = false, message = "วันเริ่มต้นต้องไม่อยู่หลังวันสิ้นสุด" });
+
+            var isHubAdmin = User.IsInRole("HUB_ADMIN");
+            int? scopedHospitalId = hospitalId;
+            if (!isHubAdmin)
+            {
+                var claimValue = User.FindFirst("hospital_id")?.Value;
+                if (!int.TryParse(claimValue, out var currentHospitalId) || currentHospitalId <= 0)
+                    return StatusCode(StatusCodes.Status403Forbidden, new { success = false, message = "ไม่พบโรงพยาบาลของผู้ใช้งาน" });
+                scopedHospitalId = currentHospitalId;
+            }
+            else if (scopedHospitalId is <= 0)
+            {
+                scopedHospitalId = null;
+            }
+
+            var categoryFilter = string.IsNullOrWhiteSpace(category) ? null : category.Trim().ToLowerInvariant();
+            if (categoryFilter != null && EditHistoryCategories.All(c => c.Key != categoryFilter))
+                return BadRequest(new { success = false, message = "ประเภทการแก้ไขไม่ถูกต้อง" });
+            bool InCategory(string action) => categoryFilter == null || EditHistoryActions[action].Category == categoryFilter;
+            var requestActions = EditHistoryRequestActions.Where(InCategory).ToArray();
+            var unitActions = EditHistoryUnitActions.Where(InCategory).ToArray();
+            var includeStock = InCategory("ADJUST");
+
+            var safeLimit = Math.Clamp(limit ?? MaxRequestDetails, 1, MaxRequestDetails);
+            var start = startDate?.Date;
+            var endExclusive = endDate?.Date.AddDays(1);
+
+            // ---------- ใบคำขอ (blood_request_logs) — ขอบเขตตามโรงพยาบาลเจ้าของใบ ----------
+            var requestQuery =
+                from log in _context.BloodRequestLogs.AsNoTracking()
+                join request in _context.BloodRequests.AsNoTracking() on log.RequestId equals request.Id
+                where requestActions.Contains(log.Action)
+                select new { log.Id, log.Action, log.UserId, log.Reason, log.CreatedAt, log.RequestId, HospitalId = request.RequestingHospitalId };
+            if (scopedHospitalId.HasValue) requestQuery = requestQuery.Where(row => row.HospitalId == scopedHospitalId.Value);
+            if (start.HasValue) requestQuery = requestQuery.Where(row => row.CreatedAt >= start.Value);
+            if (endExclusive.HasValue) requestQuery = requestQuery.Where(row => row.CreatedAt < endExclusive.Value);
+
+            // ---------- ถุง (bloodunithistories) — ขอบเขตตามคลังที่เกิดเหตุการณ์ ----------
+            var unitQuery = _context.BloodUnitHistories.AsNoTracking()
+                .Where(history => unitActions.Contains(history.ActionType))
+                .Select(history => new { history.Id, Action = history.ActionType, history.UserId, history.Remarks, history.CreatedAt, history.BagNumber, HospitalId = history.LocationId });
+            if (scopedHospitalId.HasValue) unitQuery = unitQuery.Where(row => row.HospitalId == scopedHospitalId.Value);
+            if (start.HasValue) unitQuery = unitQuery.Where(row => row.CreatedAt >= start.Value);
+            if (endExclusive.HasValue) unitQuery = unitQuery.Where(row => row.CreatedAt < endExclusive.Value);
+
+            // สรุปจำนวน (นับใน SQL) ราย action + โรงพยาบาล
+            var countRows = new List<(string Action, int HospitalId, int Count)>();
+            if (requestActions.Length > 0)
+                countRows.AddRange((await requestQuery.GroupBy(row => new { row.Action, row.HospitalId })
+                    .Select(g => new { g.Key.Action, g.Key.HospitalId, Count = g.Count() }).ToListAsync(cancellationToken))
+                    .Select(r => (r.Action, r.HospitalId, r.Count)));
+            if (unitActions.Length > 0)
+                countRows.AddRange((await unitQuery.GroupBy(row => new { row.Action, row.HospitalId })
+                    .Select(g => new { g.Key.Action, g.Key.HospitalId, Count = g.Count() }).ToListAsync(cancellationToken))
+                    .Select(r => (r.Action, r.HospitalId, r.Count)));
+
+            var requestRows = requestActions.Length == 0 ? new() : await requestQuery
+                .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
+                .Take(safeLimit).ToListAsync(cancellationToken);
+            var unitRows = unitActions.Length == 0 ? new() : await unitQuery
+                .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Id)
+                .Take(safeLimit).ToListAsync(cancellationToken);
+
+            // ---------- ปรับยอดคลัง (hospital_stock_movements) — ตารางนี้อาจยังไม่ได้ติดตั้ง ----------
+            var stockAvailable = true;
+            var stockRows = new List<(long Id, int HospitalId, string ProductType, string BloodGroup, string Source, int QtyBefore, int QtyAfter, int? UserId, DateTime CreatedAt)>();
+            if (includeStock)
+            {
+                try
+                {
+                    var stockQuery = _context.HospitalStockMovements.AsNoTracking().Where(m => m.Action == "ADJUST");
+                    if (scopedHospitalId.HasValue) stockQuery = stockQuery.Where(m => m.HospitalId == scopedHospitalId.Value);
+                    if (start.HasValue) stockQuery = stockQuery.Where(m => m.CreatedAt >= start.Value);
+                    if (endExclusive.HasValue) stockQuery = stockQuery.Where(m => m.CreatedAt < endExclusive.Value);
+                    countRows.AddRange((await stockQuery.GroupBy(m => m.HospitalId)
+                        .Select(g => new { HospitalId = g.Key, Count = g.Count() }).ToListAsync(cancellationToken))
+                        .Select(r => ("ADJUST", r.HospitalId, r.Count)));
+                    stockRows = (await stockQuery.OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id).Take(safeLimit)
+                        .Select(m => new { m.Id, m.HospitalId, m.ProductType, m.BloodGroup, m.Source, m.QtyBefore, m.QtyAfter, m.UserId, m.CreatedAt })
+                        .ToListAsync(cancellationToken))
+                        .Select(m => ((long)m.Id, m.HospitalId, m.ProductType, m.BloodGroup, m.Source, m.QtyBefore, m.QtyAfter, m.UserId, m.CreatedAt))
+                        .ToList();
+                }
+                catch (Exception)
+                {
+                    stockAvailable = false;
+                }
+            }
+
+            // รวม 3 แหล่ง เรียงเวลาล่าสุดก่อน แล้วตัดที่ limit
+            var merged = requestRows.Select(r => new { Key = $"R{r.Id}", r.Action, UserId = (int?)r.UserId, Raw = r.Reason, r.CreatedAt, RequestId = (int?)r.RequestId, BagNumber = (string?)null, r.HospitalId, Stock = (string?)null, StockBefore = (int?)null, StockAfter = (int?)null })
+                .Concat(unitRows.Select(u => new { Key = $"U{u.Id}", u.Action, u.UserId, Raw = u.Remarks, u.CreatedAt, RequestId = (int?)null, BagNumber = (string?)u.BagNumber, u.HospitalId, Stock = (string?)null, StockBefore = (int?)null, StockAfter = (int?)null }))
+                .Concat(stockRows.Select(m => new { Key = $"S{m.Id}", Action = "ADJUST", m.UserId, Raw = (string?)null, m.CreatedAt, RequestId = (int?)null, BagNumber = (string?)null, m.HospitalId, Stock = (string?)$"{m.ProductType} หมู่ {m.BloodGroup} ({m.Source})", StockBefore = (int?)m.QtyBefore, StockAfter = (int?)m.QtyAfter }))
+                .OrderByDescending(row => row.CreatedAt).ThenByDescending(row => row.Key)
+                .Take(safeLimit)
+                .ToList();
+
+            var totalMatched = countRows.Sum(r => r.Count);
+            var userIds = merged.Where(r => r.UserId is > 0).Select(r => r.UserId!.Value).Distinct().ToList();
+            var users = await _context.Users.AsNoTracking()
+                .Where(u => userIds.Contains(u.Id))
+                .Select(u => new { u.Id, u.FirstName, u.LastName, u.Username, u.HospitalId })
+                .ToDictionaryAsync(u => u.Id, cancellationToken);
+            var hospitalIds = countRows.Select(r => r.HospitalId)
+                .Concat(merged.Select(r => r.HospitalId))
+                .Concat(users.Values.Where(u => u.HospitalId.HasValue).Select(u => u.HospitalId!.Value))
+                .Distinct().ToList();
+            var hospitalNames = await _context.Hospitals.AsNoTracking()
+                .Where(h => hospitalIds.Contains(h.id))
+                .ToDictionaryAsync(h => h.id, h => h.name, cancellationToken);
+            string HospitalName(int id) => hospitalNames.GetValueOrDefault(id, $"รพ. #{id}");
+
+            var items = merged.Select(row =>
+            {
+                var meta = EditHistoryActions[row.Action];
+                var (changes, reason, reference) = row.Action == "ADJUST"
+                    ? (new List<EditHistoryChange> { new(row.Stock ?? "ยอดคลัง", row.StockBefore?.ToString(), row.StockAfter?.ToString(), false) }, (string?)null, (string?)null)
+                    : ParseEditHistoryDetail(row.Action, row.Raw, row.BagNumber);
+                if (row.RequestId.HasValue) reference = $"ใบคำขอ #{row.RequestId}";
+                users.TryGetValue(row.UserId ?? 0, out var user);
+                var actorName = user == null ? null : $"{user.FirstName} {user.LastName}".Trim();
+                return new
+                {
+                    id = row.Key,
+                    occurredAt = row.CreatedAt,
+                    category = meta.Category,
+                    categoryLabel = EditHistoryCategories.First(c => c.Key == meta.Category).Label,
+                    action = row.Action,
+                    actionLabel = meta.ActionLabel,
+                    reference,
+                    hospitalId = row.HospitalId,
+                    hospitalName = HospitalName(row.HospitalId),
+                    actorName = string.IsNullOrWhiteSpace(actorName) ? (user?.Username ?? "ไม่ทราบผู้ทำรายการ") : actorName,
+                    actorHospitalName = user?.HospitalId is int actorHospital ? HospitalName(actorHospital) : null,
+                    reason,
+                    changes = changes.Select(c => new { label = c.Label, oldValue = c.OldValue, newValue = c.NewValue, masked = c.Masked }).ToList()
+                };
+            }).ToList();
+
+            var byCategory = EditHistoryCategories.Select(c => new
+            {
+                category = c.Key,
+                label = c.Label,
+                count = countRows.Where(r => EditHistoryActions[r.Action].Category == c.Key).Sum(r => r.Count)
+            }).ToList();
+            var byHospital = countRows.GroupBy(r => r.HospitalId)
+                .Select(g => new
+                {
+                    hospitalId = g.Key,
+                    hospitalName = HospitalName(g.Key),
+                    total = g.Sum(r => r.Count),
+                    byCategory = EditHistoryCategories.ToDictionary(c => c.Key, c => g.Where(r => EditHistoryActions[r.Action].Category == c.Key).Sum(r => r.Count))
+                })
+                .OrderByDescending(r => r.total)
+                .ToList();
+
+            var limitations = new List<string>
+            {
+                "รวมเฉพาะการแก้ไขที่ระบบบันทึกประวัติไว้: แก้ไขใบคำขอ, เปลี่ยน/เอาถุงออก, ยกเลิกการส่งขนส่ง, Re-order, แก้ไขข้อมูลรับเข้า, แก้ไข/ยกเลิกบันทึกการใช้เลือด, แก้ไข/ยกเลิกประกาศแลกเปลี่ยน และปรับยอดคลัง",
+                "การแก้ไขก่อนเปิดใช้ระบบบันทึกประวัติ (เวอร์ชัน 1.3.4) ไม่มีข้อมูลให้แสดง",
+                "ไม่แสดงค่าของชื่อผู้ป่วย HN การวินิจฉัย ประวัติแพ้ และข้อมูลญาติบริจาค แสดงเพียงว่ามีการแก้ไข",
+                "ใบคำขอนับตามโรงพยาบาลเจ้าของใบ ส่วนถุงและยอดคลังนับตามโรงพยาบาลที่เป็นเจ้าของคลังขณะเกิดเหตุการณ์",
+                "ประกาศแลกเปลี่ยนของถุงที่ไม่ได้อยู่ในระบบ ไม่มีประวัติการแก้ไขให้แสดง",
+                "การปรับยอดคลังไม่มีช่องเหตุผลในระบบ จึงแสดงเฉพาะยอดก่อนและหลัง"
+            };
+            if (!stockAvailable)
+                limitations.Add("ยังไม่ได้ติดตั้งตารางประวัติยอดคลัง (hospital_stock_movements) จึงไม่มีข้อมูลการปรับยอดคลัง");
+
+            return Ok(new
+            {
+                success = true,
+                scope = new { isHub = isHubAdmin, filteredHospitalId = scopedHospitalId },
+                filters = new { startDate, endDate, hospitalId = scopedHospitalId, category = categoryFilter },
+                totals = new
+                {
+                    edits = totalMatched,
+                    hospitals = byHospital.Count,
+                    actors = merged.Where(r => r.UserId is > 0).Select(r => r.UserId).Distinct().Count()
+                },
+                categories = EditHistoryCategories.Select(c => new { key = c.Key, label = c.Label }),
+                byCategory,
+                byHospital,
+                items,
+                limit = safeLimit,
+                totalMatched,
+                isTruncated = totalMatched > items.Count,
+                limitations
+            });
+        }
+
         [HttpGet("reorders")]
         public async Task<IActionResult> GetReorderReport(
             [FromQuery] DateTime? startDate,

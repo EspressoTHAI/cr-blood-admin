@@ -40,6 +40,7 @@ export const CHANGELOG = [
       {
         title: "รายงาน",
         items: [
+          "เพิ่มรายงานประวัติการแก้ไข: รวมทุกการแก้ไขที่ระบบบันทึกไว้ (แก้ไขใบคำขอ เปลี่ยน/เอาถุงออก ยกเลิกการส่งขนส่ง Re-order แก้ไขข้อมูลรับเข้า แก้ไข/ยกเลิกบันทึกการใช้เลือด แก้ไข/ยกเลิกประกาศแลกเปลี่ยน และปรับยอดคลัง) แสดงเวลา ผู้แก้ไข โรงพยาบาล สิ่งที่เปลี่ยน (ค่าเดิม → ค่าใหม่) และเหตุผล กรองตามวันที่ ประเภท และโรงพยาบาล (เฉพาะ HUB) ส่งออก Excel ได้ ไม่แสดงค่าของชื่อผู้ป่วย HN การวินิจฉัย ประวัติแพ้ และข้อมูลญาติ แสดงเพียงว่ามีการแก้ไข",
           "แก้ไขรายงานระยะเวลารอ: ช่วง \"จัดสรร → ส่งถุงแรก\" และ \"ส่งถุงแรก → รับถุงแรก\" รวมถึงตารางคำขอที่รอรับ ไม่นับการส่งขนส่งที่ถูกยกเลิกแล้ว ใช้การส่งครั้งที่ยังมีผลแทน",
           "แก้ไขรายงานสรุปการจ่ายเลือดรายโรงพยาบาล (ค่าบริการ): ถุงที่ยกเลิกการส่งขนส่งแล้วไม่ถูกนับเป็น \"ส่งแล้ว ยังไม่รับ\" ของโรงพยาบาลปลายทาง",
           "เพิ่มเหตุการณ์ \"ยกเลิกการส่งขนส่ง\" ในรายการเหตุการณ์ระดับถุงของรายงานความต้องการและการขาดแคลนเลือด",
@@ -71,6 +72,7 @@ export const CHANGELOG = [
       {
         title: "ระบบหลังบ้าน",
         items: [
+          "เพิ่ม GET api/reports/edit-history (อ่านอย่างเดียว): รวม blood_request_logs (Edit, BagReplace, BagRemove, ShippingUndo, Reorder), bloodunithistories (IntakeCorrection, TransfuseCorrection, TransfuseUndo, ExchangePostEdit, ExchangePostCancelled) และ hospital_stock_movements (ADJUST) กรองวันที่/โรงพยาบาล/ประเภทใน SQL จำกัด 2000 แถวพร้อม isTruncated ผู้ใช้ที่ไม่ใช่ HUB เห็นเฉพาะโรงพยาบาลตนเอง",
           "รายงาน (GET อ่านอย่างเดียว): wait-time และ hospital-issue-summary ไม่นับ Shipping ที่มี ShippingUndo ของถุงเดียวกันบันทึกตามหลัง; blood-demand-shortage รวม ShippingUndo; blood-sources ไม่นับ Receive หลัง ExchangeMatched; bag-journey และ reports/blood-movement-history ไม่ส่ง Remarks ของ Transfuse, TransfuseCorrection, TransfuseUndo, TransfuseUndone",
           "แก้ไขการบันทึก Timeline (request_status_logs) ให้ใช้ผู้ใช้จาก Token ทุกขั้นตอน รวมถึงรับทราบและยกเลิกคำขอที่เดิมใช้ userId ที่หน้าบ้านส่งมา",
           "แลกเปลี่ยนเลือด: วันหมดอายุใน Note ของประกาศเขียนเป็นปี ค.ศ. (InvariantCulture) และอ่านได้ทั้ง ค.ศ./พ.ศ.; exchange/match ตัดยอด hospital_blood_stocks ต้นทาง (hospital_stock_movements action EXCHANGE_OUT) เมื่อถุงอยู่ในระบบ หรือประกาศถุงนอกระบบที่ติ๊ก \"นับอยู่ในยอดคลังแล้ว\" (exchange/create และ exchange/edit รับค่า countedInStock และเก็บเป็นเครื่องหมาย [นับในยอดคลัง] ใน Note); inventory/add-batch และ inventory/receive-by-bag รับถุงของโรงพยาบาลอื่นได้เฉพาะถุงแลกเปลี่ยนที่จับคู่มาให้และกำลังขนส่ง ปิดประกาศเป็น COMPLETED และบันทึก EXCHANGE_IN (add-batch ใช้ข้อมูลถุงจริงสำหรับถุงแลกเปลี่ยน); exchange/match รับ returnBag (ถุงแลกกลับ) สร้างประกาศอีกแถวสถานะ MATCHED จากผู้กดรับถึงผู้ประกาศ อ้างอิง \"แลกกลับประกาศ #id\" ในหมายเหตุ และตัดยอดผู้ส่งกลับ (EXCHANGE_OUT); บันทึกผู้ทำรายการ (UserId) ทุกขั้นของการแลกเปลี่ยน และเพิ่มประวัติ ExchangePostEdit (JSON ค่าเดิม/ค่าใหม่ เหตุผล) เมื่อแก้ประกาศ ไม่มีการเปลี่ยน schema",

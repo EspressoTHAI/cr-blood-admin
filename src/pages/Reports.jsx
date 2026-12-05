@@ -13,6 +13,7 @@ import RelativeDonorReport from "../components/RelativeDonorReport";
 import IssuedUnusedReport from "../components/IssuedUnusedReport";
 import BloodSourceReport from "../components/BloodSourceReport";
 import ReorderReport from "../components/ReorderReport";
+import EditHistoryReport from "../components/EditHistoryReport";
 
 function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
   const [activeReport, setActiveReport] = useState("overview");
@@ -124,6 +125,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
       icon: "alarmClock",
       title: "รายงาน Re-order ต่อเวลารับเลือด",
       description: "การต่อเวลารับเลือดของใบที่เลยกำหนดรับ แยกราย รพ. ผู้กด ระยะห่างจากกำหนดรับครั้งแรก และผลหลัง Re-order",
+    },
+    {
+      id: "edit-history",
+      icon: "pen",
+      title: "รายงานประวัติการแก้ไข",
+      description: "ใครแก้อะไร เมื่อไร เพราะอะไร ทั้งใบคำขอ ถุงเลือด การส่งขนส่ง รับเข้าคลัง การใช้เลือด แลกเปลี่ยน และปรับยอดคลัง",
     },
   ];
 
@@ -262,6 +269,12 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
           />
         ) : activeReport === "reorders" ? (
           <ReorderReport
+            apiBaseUrl={apiBaseUrl}
+            currentUser={currentUser}
+            hospitals={reportHospitals}
+          />
+        ) : activeReport === "edit-history" ? (
+          <EditHistoryReport
             apiBaseUrl={apiBaseUrl}
             currentUser={currentUser}
             hospitals={reportHospitals}
