@@ -2,6 +2,8 @@ import { apiFetch } from "../api/apiClient";
 import { RefillPagination, RefillStepCell, RefillSummaryCards } from "../components/RefillStatus";
 import RefillAcknowledgeModal from "../components/RefillAcknowledgeModal";
 import RefillAppointmentSlip from "../components/RefillAppointmentSlip";
+import RefillSlipSizeModal from "../components/RefillSlipSizeModal";
+import { loadSlipSize, resolveSlipPage, saveSlipSize } from "../components/refillSlipSize";
 import { REFILL_CARDS, formatPhone, formatThaiDate, isMyRefillTask, matchesRefillCard } from "../components/refillStage";
 import React, { useState, useEffect } from "react";
 import * as XLSX from "xlsx";
@@ -13,6 +15,44 @@ import {
   getDefaultProductCode,
   matchProductCode,
 } from "../api/bloodProductsApi";
+
+// ตั้งขนาดหน้ากระดาษของใบนัด (สร้าง <style> ใน <head>; ใบนำส่ง พขร. ใช้ @page A4 แนวนอนจาก style ของหน้า)
+// ความยาวแบบ "ตามเนื้อหา" วัดจากความสูงของใบนัดจริงที่ความกว้างกระดาษนั้น แล้วบวกระยะเผื่อ
+function applySlipPageStyle(page) {
+  const id = "prf-slip-page-style";
+  let el = document.getElementById(id);
+  if (!page) {
+    if (el) el.remove();
+    return;
+  }
+  let heightMm = page.height;
+  const doc = document.getElementById("printable-refill-doc");
+  if (!heightMm && doc) {
+    const prev = doc.getAttribute("style") || "";
+    doc.setAttribute(
+      "style",
+      `display:block;position:absolute;left:-10000px;top:0;width:${page.width - page.margin * 2}mm;visibility:hidden;`
+    );
+    const px = doc.getBoundingClientRect().height;
+    doc.setAttribute("style", prev);
+    heightMm = Math.ceil((px * 25.4) / 96 + page.margin * 2 + 3);
+  }
+  if (!heightMm) heightMm = 297;
+  if (!el) {
+    el = document.createElement("style");
+    el.id = id;
+    document.head.appendChild(el);
+  }
+  // จำกัด html/body ให้เท่าหน้ากระดาษ: ส่วนอื่นของโปรแกรม (ซ่อนด้วย visibility) จะไม่ดันให้เกิดหน้าว่าง
+  // และไม่ทำให้ Chrome ย่อทั้งหน้าเพื่อให้พอดีความกว้าง (ตัวอักษรบนใบเสร็จจะเล็กลง)
+  const innerW = page.width - page.margin * 2;
+  const innerH = heightMm - page.margin * 2;
+  el.textContent = `@media print {
+    @page { size: ${page.width}mm ${heightMm}mm; margin: ${page.margin}mm; }
+    html, body { width: ${innerW}mm !important; min-width: 0 !important; height: ${innerH}mm !important; overflow: hidden !important; }
+    #printable-refill-doc { position: fixed !important; left: 0 !important; top: 0 !important; width: ${innerW}mm !important; }
+  }`;
+}
 
 function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   // 'inbox' | 'outbox' | 'create'
@@ -29,6 +69,10 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
   const [ackItem, setAckItem] = useState(null);
   const [printMode, setPrintMode] = useState("handover"); // "handover" = ใบนำส่ง พขร. | "slip" = ใบนัดผู้ป่วย
   const [slipItem, setSlipItem] = useState(null);
+  // ขนาดกระดาษใบนัด (A5 / ใบเสร็จ 80 มม. / กำหนดเอง) + รายการที่กำลังเลือกขนาด
+  const [slipSize, setSlipSize] = useState(() => loadSlipSize());
+  const [slipSizeItem, setSlipSizeItem] = useState(null);
+  const slipPage = resolveSlipPage(slipSize);
   // แบ่งหน้าตาราง (แยกหน้าของแต่ละแท็บ ใช้จำนวนแถวต่อหน้าร่วมกัน)
   const [outboxPage, setOutboxPage] = useState(1);
   const [inboxPage, setInboxPage] = useState(1);
@@ -71,12 +115,14 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       : Promise.resolve();
     const timeout = new Promise((resolve) => window.setTimeout(resolve, 2000));
     Promise.race([loadPrintFonts, timeout]).then(() => {
-      if (!cancelled) window.setTimeout(() => window.print(), 50);
+      if (cancelled) return;
+      applySlipPageStyle(printMode === "slip" ? slipPage : null);
+      window.setTimeout(() => window.print(), 50);
     });
     return () => {
       cancelled = true;
     };
-  }, [printRequest]);
+  }, [printRequest]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Check สิทธิ์ว่าเป็น HUB_ADMIN หรือไม่
   const isHubAdmin = user?.role === "HUB_ADMIN" || user?.role === "SUPER_ADMIN";
@@ -427,10 +473,17 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
     setPrintRequest((n) => n + 1);
   };
 
-  // ใบนัดผู้ป่วย (HUB พิมพ์ให้ผู้ป่วย 1 คน / 1 ใบ)
+  // ใบนัดผู้ป่วย (HUB พิมพ์ให้ผู้ป่วย 1 คน / 1 ใบ): เลือกขนาดกระดาษก่อนพิมพ์
   const handlePrintSlip = (item) => {
+    setSlipSizeItem(item);
+  };
+
+  const handleConfirmSlipSize = (size) => {
+    saveSlipSize(size);
+    setSlipSize(size);
     setPrintMode("slip");
-    setSlipItem(item);
+    setSlipItem(slipSizeItem);
+    setSlipSizeItem(null);
     setPrintRequest((n) => n + 1);
   };
 
@@ -440,10 +493,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       <style>
         {`
           @media print {
-            @page {
-              size: ${printMode === "slip" ? "A5 portrait" : "A4 landscape"};
-              margin: 10mm;
-            }
+            ${printMode === "slip" ? "" : "@page { size: A4 landscape; margin: 10mm; }"}
 
             html, body {
               margin: 0 !important;
@@ -1934,6 +1984,15 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
         }
       `}</style>
 
+      {slipSizeItem && (
+        <RefillSlipSizeModal
+          item={slipSizeItem}
+          initialSize={slipSize}
+          onCancel={() => setSlipSizeItem(null)}
+          onConfirm={handleConfirmSlipSize}
+        />
+      )}
+
       {ackItem && (
         <RefillAcknowledgeModal
           item={ackItem}
@@ -1946,7 +2005,7 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
 
       <div id="printable-refill-doc" style={{ display: "none" }}>
         {printMode === "slip" ? (
-          <RefillAppointmentSlip item={slipItem} issuedBy={slipItem?.createdBy} />
+          <RefillAppointmentSlip item={slipItem} issuedBy={slipItem?.createdBy} compact={slipPage.compact} />
         ) : (
         <>
         <div style={{ textAlign: "center", marginBottom: "20px" }}>

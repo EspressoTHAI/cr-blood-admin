@@ -6,10 +6,10 @@ import { formatPhone, formatThaiDate } from "./refillStage";
 
 const FULL_DATE = { weekday: "long", day: "numeric", month: "long", year: "numeric" };
 
-export default function RefillAppointmentSlip({ item, issuedBy }) {
+export default function RefillAppointmentSlip({ item, issuedBy, compact = false }) {
   if (!item) return null;
   return (
-    <div className="prf-slip">
+    <div className={`prf-slip${compact ? " prf-slip-compact" : ""}`}>
       <div className="prf-slip-head">
         <div className="prf-slip-title">ใบนัดผู้ป่วยรับบริการเติมเลือด</div>
         <div className="prf-slip-sub">ระบบสารสนเทศเครือข่ายคลังโลหิต จังหวัดเชียงราย (CRHRBU)</div>

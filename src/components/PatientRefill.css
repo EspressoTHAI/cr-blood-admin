@@ -97,6 +97,37 @@
 .prf-slip-notes { margin: 0 0 14px; padding-left: 20px; font-size: 13pt; line-height: 1.45; }
 .prf-slip-foot { display: flex; justify-content: space-between; gap: 12px; font-size: 12pt; }
 
+/* ใบนัดกระดาษแคบ (ใบเสร็จ 80 มม. / กำหนดเองกว้าง < 120 มม.)
+   ใช้ #printable-refill-doc + !important เพื่อชนะขนาดตัวอักษรของตารางพิมพ์ในหน้า และให้ขนาดตอนวัดความยาวตรงกับตอนพิมพ์ */
+#printable-refill-doc .prf-slip-compact { max-width: none; }
+#printable-refill-doc .prf-slip-compact .prf-slip-head { padding-bottom: 4px; margin-bottom: 6px; border-bottom-width: 1px; }
+#printable-refill-doc .prf-slip-compact .prf-slip-title { font-size: 15pt !important; line-height: 1.15; }
+#printable-refill-doc .prf-slip-compact .prf-slip-sub { font-size: 9.5pt !important; line-height: 1.2; }
+#printable-refill-doc .prf-slip-compact .prf-slip-no { font-size: 10pt !important; }
+#printable-refill-doc .prf-slip-compact .prf-slip-table { margin-bottom: 6px; }
+#printable-refill-doc .prf-slip-compact .prf-slip-table tr { display: block; padding: 2px 0; border-bottom: 1px dotted #555; }
+#printable-refill-doc .prf-slip-compact .prf-slip-table th,
+#printable-refill-doc .prf-slip-compact .prf-slip-table td { display: block; width: auto; padding: 0 !important; border: 0; font-size: 11.5pt !important; line-height: 1.25; white-space: normal; }
+#printable-refill-doc .prf-slip-compact .prf-slip-table th { font-size: 9.5pt !important; font-weight: 400 !important; }
+#printable-refill-doc .prf-slip-compact .prf-slip-table th, #printable-refill-doc .prf-slip-compact .prf-slip-table td { border: 0 !important; }
+#printable-refill-doc .prf-slip-compact .prf-slip-appointment { gap: 4px; padding: 5px 6px; margin-bottom: 6px; border-width: 1px; border-radius: 4px; }
+#printable-refill-doc .prf-slip-compact .prf-slip-appointment span { font-size: 9.5pt !important; }
+#printable-refill-doc .prf-slip-compact .prf-slip-appointment strong { font-size: 13pt !important; line-height: 1.2; }
+#printable-refill-doc .prf-slip-compact .prf-slip-notes { margin-bottom: 6px; padding-left: 14px; font-size: 9.5pt !important; line-height: 1.3; }
+#printable-refill-doc .prf-slip-compact .prf-slip-notes * { font-size: inherit !important; }
+#printable-refill-doc .prf-slip-compact .prf-slip-foot { flex-direction: column; gap: 0; font-size: 9pt !important; }
+
+/* หน้าต่างเลือกขนาดกระดาษใบนัด */
+.prf-size-options { display: grid; gap: 8px; }
+.prf-size-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 10px; cursor: pointer; }
+.prf-size-option input { margin-top: 3px; }
+.prf-size-option span { display: grid; gap: 2px; }
+.prf-size-option b { font-size: 14px; }
+.prf-size-option small { color: #64748b; font-size: 12px; }
+.prf-size-option-active { border-color: #2563eb; background: #eff6ff; }
+.prf-size-custom { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.prf-size-custom .prf-note { grid-column: 1 / -1; }
+
 /* ---------- แบ่งหน้า ---------- */
 .prf-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; color: #475569; font-size: 12.5px; }
 .prf-pager-size { display: inline-flex; align-items: center; gap: 6px; }
