@@ -5781,7 +5781,16 @@ namespace CrBloodBank.Api.Controllers
             {
                 var candidate = await _context.BloodExchangePosts.AsNoTracking().FirstOrDefaultAsync(p => p.Id == id);
                 if (candidate == null) return NotFound(new { success = false, message = "ไม่พบประกาศนี้" });
-                if (candidate.Status != "OPEN") return Conflict(new { success = false, message = "รายการนี้ไม่ได้เปิดรับแลกเปลี่ยนแล้ว" });
+                // คำขอส่งตรงถึง รพ.ศูนย์ (PENDING_HUB): อนุมัติได้เฉพาะ HUB_ADMIN ของ รพ.ศูนย์ และต้องมีถุงแลกกลับ
+                var isHubRequest = candidate.Status == ExchangePendingHubStatus;
+                if (candidate.Status != "OPEN" && !isHubRequest) return Conflict(new { success = false, message = "รายการนี้ไม่ได้เปิดรับแลกเปลี่ยนแล้ว" });
+                if (isHubRequest)
+                {
+                    if (!IsHubAdmin || dto.MatchingHospitalId != ExchangeHubHospitalId || candidate.TargetHospitalId != ExchangeHubHospitalId)
+                        return StatusCode(403, new { success = false, message = "คำขอนี้อนุมัติได้เฉพาะผู้ดูแลของโรงพยาบาลศูนย์เท่านั้น" });
+                    if (returnBag == null)
+                        return BadRequest(new { success = false, message = "การอนุมัติคำขอแลกเปลี่ยนต้องระบุถุงแลกกลับ" });
+                }
                 if (candidate.SourceHospitalId == dto.MatchingHospitalId) return BadRequest(new { success = false, message = "ไม่สามารถจับคู่ประกาศของโรงพยาบาลตนเองได้" });
 
                 // ประกาศเก่าที่ไม่มีวันหมดอายุจริงต้องแก้ไขก่อนจับคู่ ห้ามสร้างวันหมดอายุสมมติ (+30 วัน)
@@ -5789,10 +5798,14 @@ namespace CrBloodBank.Api.Controllers
                     return Conflict(new { success = false, message = "ประกาศนี้ไม่มีวันหมดอายุที่ถูกต้อง กรุณาแก้ไขประกาศก่อนจับคู่" });
                 if (candidateExpiryDate.Date < DateTime.Today)
                     return Conflict(new { success = false, message = "ถุงเลือดหมดอายุแล้ว ไม่สามารถจับคู่ได้" });
+                // รพ.ศูนย์รับเฉพาะถุงที่เหลืออายุไม่น้อยกว่า 7 วัน (ตรวจซ้ำตอนอนุมัติ เพราะถุงอาจแก่ลงระหว่างรอ)
+                if (isHubRequest && candidateExpiryDate.Date < DateTime.Today.AddDays(ExchangeHubMinShelfLifeDays))
+                    return Conflict(new { success = false, message = $"ถุงเลือดเหลืออายุไม่ถึง {ExchangeHubMinShelfLifeDays} วันแล้ว ไม่สามารถอนุมัติได้ กรุณาปฏิเสธคำขอ" });
 
                 var matchedAt = DateTime.Now;
+                var expectedPostStatus = candidate.Status;
                 var matched = await _context.BloodExchangePosts
-                    .Where(p => p.Id == id && p.Status == "OPEN")
+                    .Where(p => p.Id == id && p.Status == expectedPostStatus)
                     .ExecuteUpdateAsync(setters => setters
                         .SetProperty(p => p.Status, "MATCHED")
                         .SetProperty(p => p.TargetHospitalId, dto.MatchingHospitalId)
@@ -5973,6 +5986,28 @@ namespace CrBloodBank.Api.Controllers
                 await _context.SaveChangesAsync();
                 await transaction.CommitAsync();
                 await TryLogStockMovementsAsync(exchangeMovements);
+
+                // ── Push: แจ้ง รพ.ต้นทางว่า รพ.ศูนย์อนุมัติคำขอแล้ว (หลัง Commit; ผิดพลาดไม่ย้อนผลธุรกิจ) ──
+                if (isHubRequest)
+                {
+                    try
+                    {
+                        var requesterUserIds = await _context.Users
+                            .Where(u => u.HospitalId == post.SourceHospitalId)
+                            .Select(u => u.Id)
+                            .ToListAsync();
+                        await FirePushToUsersAsync(
+                            requesterUserIds,
+                            "✅ โรงพยาบาลศูนย์อนุมัติคำขอแลกเปลี่ยนเลือด",
+                            $"คำขอแลกเปลี่ยนถุง {post.BagNumber} ได้รับการอนุมัติแล้ว กรุณาเข้าสู่ระบบ CRHRBU เพื่อดูรายละเอียด",
+                            "./");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Push exchange/match (hub): แจ้งผู้ใช้งานไม่สำเร็จ");
+                    }
+                }
+
                 var matchMessage = deducted > 0
                     ? "จับคู่สำเร็จ ระบบเตรียมการขนส่ง (ตัดยอดคลังต้นทางแล้ว ปลายทางสแกนรับเข้าคลังเมื่อได้รับถุง)"
                     : "จับคู่สำเร็จ ระบบเตรียมการขนส่ง (ถุงนี้ไม่ได้นับในยอดคลังต้นทาง จึงไม่ตัดยอด ปลายทางสแกนรับเข้าคลังเมื่อได้รับถุง)";
@@ -5993,6 +6028,235 @@ namespace CrBloodBank.Api.Controllers
             {
                 await transaction.RollbackAsync();
                 return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการจับคู่ประกาศ", error = ex.Message });
+            }
+        }
+
+        // ============================================================
+        // แลกเปลี่ยนส่งตรงถึง รพ.ศูนย์ (HUB)
+        // - คำขอใช้สถานะ PENDING_HUB + TargetHospitalId = รพ.ศูนย์ (ไม่เปลี่ยน schema)
+        //   จึงไม่ปรากฏบนกระดานเปิด (exchange/feed) และ รพ. อื่นกดรับไม่ได้
+        // - ถุงต้องเหลืออายุไม่น้อยกว่า 7 วัน (ตรวจตอนส่งคำขอ และตอนอนุมัติใน exchange/match)
+        // - ไม่ตัดยอดตอนส่งคำขอ: ตัดเมื่อ HUB อนุมัติผ่าน exchange/match (ต้องมีถุงแลกกลับ)
+        // - HUB ปฏิเสธผ่าน exchange/hub/reject: ถุงกลับเป็น Available ไม่ตัดยอด
+        // ============================================================
+        private const int ExchangeHubHospitalId = 1;
+        private const int ExchangeHubMinShelfLifeDays = 7;
+        private const string ExchangePendingHubStatus = "PENDING_HUB";
+        private const string ExchangeHubRejectMarker = "[ปฏิเสธโดย รพ.ศูนย์";
+
+        [HttpPost("exchange/hub/create")]
+        public async Task<IActionResult> CreateHubExchangeRequest([FromBody] ExchangePostCreateDto dto)
+        {
+            if (dto == null || string.IsNullOrWhiteSpace(dto.BagNumber) || string.IsNullOrWhiteSpace(dto.BloodType))
+                return BadRequest(new { success = false, message = "ข้อมูลคำขอไม่ครบถ้วน" });
+            if (!dto.ExpiryDate.HasValue)
+                return BadRequest(new { success = false, message = "กรุณาระบุวันหมดอายุของถุงเลือด" });
+            if (dto.ExpiryDate.Value.Date < DateTime.Today.AddDays(ExchangeHubMinShelfLifeDays))
+                return BadRequest(new { success = false, message = $"โรงพยาบาลศูนย์รับแลกเฉพาะถุงที่เหลืออายุไม่น้อยกว่า {ExchangeHubMinShelfLifeDays} วัน ถุงนี้เหลืออายุไม่ถึงเกณฑ์" });
+            if (dto.FromHospitalId <= 0 || !CanAccessHospital(dto.FromHospitalId)) return ForbiddenScope();
+            if (dto.FromHospitalId == ExchangeHubHospitalId)
+                return BadRequest(new { success = false, message = "โรงพยาบาลศูนย์ไม่สามารถส่งคำขอแลกเปลี่ยนถึงตนเองได้" });
+
+            var bagNumber = dto.BagNumber.Trim().ToUpperInvariant();
+            var productCode = string.IsNullOrWhiteSpace(dto.ProductCode) ? "PRC" : dto.ProductCode.Trim().ToUpperInvariant();
+            var bloodGroup = dto.BloodType.Trim().ToUpperInvariant();
+            if (!new[] { "O", "A", "B", "AB" }.Contains(bloodGroup))
+                return BadRequest(new { success = false, message = "หมู่เลือดไม่ถูกต้อง" });
+            if (!await _context.BloodProducts.AsNoTracking().AnyAsync(bp => bp.ProductCode == productCode))
+                return BadRequest(new { success = false, message = $"ไม่พบผลิตภัณฑ์ {productCode} ในทะเบียน" });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var duplicateOpenPost = await _context.BloodExchangePosts.AnyAsync(p =>
+                    p.BagNumber == bagNumber && (p.Status == "OPEN" || p.Status == ExchangePendingHubStatus));
+                if (duplicateOpenPost)
+                    return Conflict(new { success = false, message = "ถุงเลือดหมายเลขนี้มีประกาศหรือคำขอที่ยังเปิดอยู่แล้ว" });
+
+                var bloodUnit = await _context.BloodUnits.FirstOrDefaultAsync(b => b.BagNumber.ToUpper() == bagNumber);
+                if (bloodUnit != null)
+                {
+                    if (bloodUnit.Status != "Available")
+                        return BadRequest(new { success = false, message = $"ถุงเลือดนี้ไม่สามารถส่งคำขอได้ (สถานะ: {bloodUnit.Status})" });
+                    if (bloodUnit.HospitalId != dto.FromHospitalId)
+                        return BadRequest(new { success = false, message = "ถุงเลือดนี้ไม่ได้อยู่ในคลังของโรงพยาบาลที่ส่งคำขอ" });
+                    // วันหมดอายุที่กรอกต้องตรงกับถุงในคลัง (ป้องกันกรอกวันที่ใหม่กว่าจริงเพื่อให้ผ่านเกณฑ์ 7 วัน)
+                    if (bloodUnit.ExpiryDate.Date != dto.ExpiryDate.Value.Date)
+                        return BadRequest(new { success = false, message = $"วันหมดอายุไม่ตรงกับข้อมูลถุงเลือดในคลัง ({FormatExchangeExpiry(bloodUnit.ExpiryDate)})" });
+                    bloodUnit.Status = "PendingExchange";
+                }
+
+                if (bloodUnit == null && dto.CountedInStock == true)
+                {
+                    var countedError = await ValidateExchangeCountedStockAsync(dto.FromHospitalId, productCode, bloodGroup);
+                    if (countedError != null) return BadRequest(new { success = false, message = countedError });
+                }
+
+                var post = new BloodExchangePost
+                {
+                    PostType = "OFFER",
+                    BagNumber = bagNumber,
+                    BloodGroup = bloodGroup,
+                    SourceHospitalId = dto.FromHospitalId,
+                    TargetHospitalId = ExchangeHubHospitalId,
+                    Status = ExchangePendingHubStatus,
+                    UrgencyLevel = string.IsNullOrWhiteSpace(dto.UrgencyLevel) ? "NORMAL" : dto.UrgencyLevel.Trim().ToUpperInvariant(),
+                    Note = BuildExchangeNote(productCode, FormatExchangeExpiry(dto.ExpiryDate.Value),
+                        bloodUnit == null && dto.CountedInStock == true, dto.Note),
+                    CreatedAt = DateTime.Now
+                };
+                _context.BloodExchangePosts.Add(post);
+                await _context.SaveChangesAsync();
+
+                if (bloodUnit != null)
+                {
+                    _context.BloodUnitHistories.Add(new BloodUnitHistory
+                    {
+                        BloodUnitId = bloodUnit.Id,
+                        BagNumber = bloodUnit.BagNumber,
+                        LocationId = dto.FromHospitalId,
+                        UserId = CurrentUserId,
+                        ActionType = "ExchangeHubRequested",
+                        OldStatus = "Available",
+                        NewStatus = "PendingExchange",
+                        Remarks = $"ส่งคำขอแลกเปลี่ยนถึง รพ.ศูนย์ (คำขอ #{post.Id})"
+                    });
+                    await _context.SaveChangesAsync();
+                }
+                await transaction.CommitAsync();
+
+                // ── Push: แจ้งผู้ดูแล รพ.ศูนย์ หลัง Commit สำเร็จ ──
+                try
+                {
+                    var hubUserIds = await _context.Users
+                        .Where(u => u.Role == "HUB_ADMIN")
+                        .Select(u => u.Id)
+                        .ToListAsync();
+                    await FirePushToUsersAsync(
+                        hubUserIds,
+                        "🔄 มีคำขอแลกเปลี่ยนเลือดถึงโรงพยาบาลศูนย์",
+                        $"มีคำขอแลกเปลี่ยนเลือดถุง {bagNumber} รอการอนุมัติ กรุณาเข้าสู่ระบบ CRHRBU เพื่อดูรายละเอียด",
+                        "./");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Push exchange/hub/create: แจ้งผู้ใช้งานไม่สำเร็จ");
+                }
+
+                return Ok(new { success = true, message = "ส่งคำขอแลกเปลี่ยนถึงโรงพยาบาลศูนย์สำเร็จ รอการอนุมัติ", postId = post.Id });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการส่งคำขอ", error = ex.Message });
+            }
+        }
+
+        // รายการคำขอส่งตรงถึง รพ.ศูนย์
+        // - hospitalId = รพ.ศูนย์ (เฉพาะ HUB_ADMIN): คำขอที่รออนุมัติทั้งหมด
+        // - hospitalId อื่น: คำขอที่รออนุมัติของ รพ.นั้น + รายการที่ถูกปฏิเสธล่าสุด
+        [HttpGet("exchange/hub/pending/{hospitalId}")]
+        public async Task<IActionResult> GetHubExchangeRequests(int hospitalId)
+        {
+            if (!CanAccessHospital(hospitalId)) return ForbiddenScope();
+
+            if (hospitalId == ExchangeHubHospitalId)
+            {
+                if (!IsHubAdmin) return ForbiddenScope();
+                var forHub = await _context.BloodExchangePosts.AsNoTracking()
+                    .Where(p => p.Status == ExchangePendingHubStatus && p.TargetHospitalId == ExchangeHubHospitalId)
+                    .OrderByDescending(p => p.CreatedAt)
+                    .Take(200)
+                    .ToListAsync();
+                return Ok(forHub);
+            }
+
+            var pending = await _context.BloodExchangePosts.AsNoTracking()
+                .Where(p => p.Status == ExchangePendingHubStatus && p.SourceHospitalId == hospitalId)
+                .OrderByDescending(p => p.CreatedAt)
+                .Take(100)
+                .ToListAsync();
+            var rejected = await _context.BloodExchangePosts.AsNoTracking()
+                .Where(p => p.Status == "CANCELLED" && p.TargetHospitalId == ExchangeHubHospitalId
+                    && p.SourceHospitalId == hospitalId && p.Note != null && p.Note.Contains(ExchangeHubRejectMarker))
+                .OrderByDescending(p => p.CreatedAt)
+                .Take(10)
+                .ToListAsync();
+            return Ok(pending.Concat(rejected).ToList());
+        }
+
+        [HttpPost("exchange/hub/reject/{id}")]
+        [Authorize(Roles = "HUB_ADMIN")]
+        public async Task<IActionResult> RejectHubExchangeRequest(int id, [FromBody] ExchangePostCancelDto dto)
+        {
+            if (dto == null || string.IsNullOrWhiteSpace(dto.Reason))
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลในการปฏิเสธคำขอ" });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var post = await _context.BloodExchangePosts.FirstOrDefaultAsync(p => p.Id == id);
+                if (post == null) return NotFound(new { success = false, message = "ไม่พบคำขอนี้" });
+                if (post.Status != ExchangePendingHubStatus || post.TargetHospitalId != ExchangeHubHospitalId)
+                    return Conflict(new { success = false, message = "คำขอนี้ไม่ได้อยู่ในสถานะรออนุมัติ (อาจถูกอนุมัติหรือปฏิเสธไปแล้ว)" });
+
+                // Compare-and-set ป้องกันการปฏิเสธชนกับการอนุมัติ
+                var changed = await _context.BloodExchangePosts
+                    .Where(p => p.Id == id && p.Status == ExchangePendingHubStatus)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, "CANCELLED"));
+                if (changed == 0)
+                    return Conflict(new { success = false, message = "คำขอนี้ถูกอนุมัติหรือปฏิเสธไปแล้ว กรุณาโหลดข้อมูลใหม่" });
+
+                var rejectedAt = DateTime.Now;
+                var reason = dto.Reason.Trim();
+                post.Status = "CANCELLED";
+                post.Note = (post.Note ?? string.Empty) +
+                    $" {ExchangeHubRejectMarker} เมื่อ {rejectedAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} โดย UserId {CurrentUserId?.ToString() ?? "ไม่ทราบ"}: {reason}]";
+
+                var bloodUnit = await _context.BloodUnits.FirstOrDefaultAsync(b => b.BagNumber.ToUpper() == post.BagNumber.ToUpper());
+                if (bloodUnit != null && bloodUnit.HospitalId == post.SourceHospitalId && bloodUnit.Status == "PendingExchange")
+                {
+                    bloodUnit.Status = "Available";
+                    _context.BloodUnitHistories.Add(new BloodUnitHistory
+                    {
+                        BloodUnitId = bloodUnit.Id,
+                        BagNumber = bloodUnit.BagNumber,
+                        LocationId = post.SourceHospitalId,
+                        UserId = CurrentUserId,
+                        ActionType = "ExchangeHubRejected",
+                        OldStatus = "PendingExchange",
+                        NewStatus = "Available",
+                        Remarks = $"รพ.ศูนย์ปฏิเสธคำขอแลกเปลี่ยน #{id}: {reason}"
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                // ── Push: แจ้ง รพ.ต้นทางว่าคำขอถูกปฏิเสธ ──
+                try
+                {
+                    var requesterUserIds = await _context.Users
+                        .Where(u => u.HospitalId == post.SourceHospitalId)
+                        .Select(u => u.Id)
+                        .ToListAsync();
+                    await FirePushToUsersAsync(
+                        requesterUserIds,
+                        "❌ โรงพยาบาลศูนย์ปฏิเสธคำขอแลกเปลี่ยนเลือด",
+                        $"คำขอแลกเปลี่ยนถุง {post.BagNumber} ถูกปฏิเสธ: {reason}",
+                        "./");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Push exchange/hub/reject: แจ้งผู้ใช้งานไม่สำเร็จ");
+                }
+
+                return Ok(new { success = true, message = "ปฏิเสธคำขอเรียบร้อยแล้ว" });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการปฏิเสธคำขอ", error = ex.Message });
             }
         }
 

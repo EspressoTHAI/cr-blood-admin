@@ -20,7 +20,22 @@ import ReceiveShipmentPanel from "../components/ReceiveShipmentPanel";
 import IntakeCorrectionModal from "../components/IntakeCorrectionModal";
 import ExchangeMatchModal from "../components/ExchangeMatchModal";
 import ExchangeHistoryTable from "../components/ExchangeHistoryTable";
+import HubExchangeRequests from "../components/HubExchangeRequests";
+
 import TransfusionCorrectionModal from "../components/TransfusionCorrectionModal";
+
+// แลกเปลี่ยนส่งตรงถึง รพ.ศูนย์: รพ.ศูนย์ id=1 รับเฉพาะถุงที่เหลืออายุไม่น้อยกว่า 7 วัน (หลังบ้านตรวจซ้ำ)
+const EXCHANGE_HUB_HOSPITAL_ID = 1;
+const EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS = 7;
+
+// จำนวนวันที่เหลือจากวันนี้ถึงวันที่ yyyy-mm-dd (วันนี้ = 0); ค่าไม่ถูกต้อง = -1
+const getDaysUntil = (dateStr) => {
+  const [y, m, d] = String(dateStr || "").split("-").map(Number);
+  if (!y || !m || !d) return -1;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return Math.round((new Date(y, m - 1, d).getTime() - today.getTime()) / 86400000);
+};
 
 function Inventory({
   barcodeQuery,
@@ -146,7 +161,10 @@ function Inventory({
     note: "",
     urgencyLevel: "NORMAL",
     countedInStock: false,
+    toHub: false,
   });
+  // ตัวนับสั่งโหลดรายการคำขอถึง รพ.ศูนย์ใหม่ หลังส่งคำขอสำเร็จ
+  const [hubRequestsRefresh, setHubRequestsRefresh] = useState(0);
 
   const currentHospitalId =
     user?.hospitalId || user?.hospital_id
@@ -805,6 +823,15 @@ function Inventory({
       return;
     }
 
+    const sendToHub =
+      Boolean(exchangeForm.toHub) && currentHospitalId !== EXCHANGE_HUB_HOSPITAL_ID;
+    if (sendToHub && getDaysUntil(exchangeForm.expiryDate) < EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS) {
+      showToast(
+        `⚠️ โรงพยาบาลศูนย์รับแลกเฉพาะถุงที่เหลืออายุไม่น้อยกว่า ${EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS} วัน`,
+      );
+      return;
+    }
+
     setIsSubmittingExchange(true);
     const payload = {
       bagNumber: exchangeForm.bagNumber.trim().toUpperCase(),
@@ -819,11 +846,14 @@ function Inventory({
       countedInStock: Boolean(exchangeForm.countedInStock),
     };
 
-    apiFetch(`${apiBaseUrl}/api/BloodBank/exchange/create`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    })
+    apiFetch(
+      `${apiBaseUrl}/api/BloodBank/exchange/${sendToHub ? "hub/create" : "create"}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      },
+    )
       .then(async (res) => {
         const data = await res.json().catch(() => ({}));
         if (!res.ok)
@@ -831,7 +861,12 @@ function Inventory({
         return data;
       })
       .then(() => {
-        showToast("✅ บันทึกข้อมูลและส่งประกาศขึ้นกระดานกลางสำเร็จ");
+        showToast(
+          sendToHub
+            ? "✅ ส่งคำขอแลกเปลี่ยนถึงโรงพยาบาลศูนย์สำเร็จ รอการอนุมัติ"
+            : "✅ บันทึกข้อมูลและส่งประกาศขึ้นกระดานกลางสำเร็จ",
+        );
+        if (sendToHub) setHubRequestsRefresh((n) => n + 1);
         setExchangeForm({
           bagNumber: "",
           bloodGroup: "O",
@@ -841,6 +876,7 @@ function Inventory({
           note: "",
           urgencyLevel: "NORMAL",
           countedInStock: false,
+          toHub: false,
         });
         setShowExchangeForm(false);
         fetchExchangeData();
@@ -3128,6 +3164,51 @@ function Inventory({
                     </label>
                   )}
 
+                  {currentHospitalId !== EXCHANGE_HUB_HOSPITAL_ID && (
+                    <div
+                      style={{
+                        padding: "10px 12px",
+                        border: "1px solid #93c5fd",
+                        borderRadius: "6px",
+                        background: "#eff6ff",
+                        color: "#1e3a8a",
+                        fontSize: "12px",
+                        lineHeight: 1.5,
+                      }}
+                    >
+                      <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(exchangeForm.toHub)}
+                          onChange={(e) => setExchangeForm({ ...exchangeForm, toHub: e.target.checked })}
+                          style={{ marginTop: "2px" }}
+                        />
+                        <span>
+                          <b>ส่งคำขอแลกเปลี่ยนถึงโรงพยาบาลศูนย์ (เชียงรายประชานุเคราะห์) โดยตรง</b> — ไม่ขึ้นกระดานกลาง
+                          รอผู้ดูแลโรงพยาบาลศูนย์อนุมัติ เมื่ออนุมัติระบบจะตัดยอดคลังของคุณอัตโนมัติ
+                        </span>
+                      </label>
+                      {exchangeForm.toHub && (
+                        <div
+                          style={{
+                            marginTop: "6px",
+                            fontWeight: 700,
+                            color:
+                              exchangeForm.expiryDate &&
+                              getDaysUntil(exchangeForm.expiryDate) < EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS
+                                ? "#b91c1c"
+                                : "#1e3a8a",
+                          }}
+                        >
+                          โรงพยาบาลศูนย์รับเฉพาะถุงที่เหลืออายุไม่น้อยกว่า {EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS} วัน
+                          {exchangeForm.expiryDate &&
+                            getDaysUntil(exchangeForm.expiryDate) < EXCHANGE_HUB_MIN_SHELF_LIFE_DAYS &&
+                            " — ถุงนี้เหลืออายุไม่ถึงเกณฑ์ ส่งคำขอไม่ได้"}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <button
                     type="submit"
                     disabled={isSubmittingExchange}
@@ -3143,11 +3224,33 @@ function Inventory({
                   >
                     {isSubmittingExchange
                       ? <><Icon name="hourglass" size={15} /> กำลังบันทึกส่งกระดาน...</>
-                      : <><Icon name="save" size={15} /> ส่งประกาศขึ้นกระดานจังหวัดส่วนกลาง</>}
+                      : exchangeForm.toHub && currentHospitalId !== EXCHANGE_HUB_HOSPITAL_ID
+                        ? <><Icon name="save" size={15} /> ส่งคำขอแลกเปลี่ยนถึงโรงพยาบาลศูนย์</>
+                        : <><Icon name="save" size={15} /> ส่งประกาศขึ้นกระดานจังหวัดส่วนกลาง</>}
                   </button>
                 </form>
               </div>
             )}
+
+            {/* คำขอแลกเปลี่ยนส่งตรงถึง รพ.ศูนย์ (HUB เห็นรายการรออนุมัติ / รพ.อื่นเห็นสถานะคำขอของตน) */}
+            <HubExchangeRequests
+              apiBaseUrl={apiBaseUrl}
+              currentHospitalId={currentHospitalId}
+              isHubUser={isHubUser && currentHospitalId === EXCHANGE_HUB_HOSPITAL_ID}
+              getHospitalName={getHospitalName}
+              myUnits={allBloodUnits}
+              productOptions={bloodProducts.map((p) => ({
+                value: String(p.productCode || "").toUpperCase(),
+                label: getBloodProductLabel(p),
+              }))}
+              defaultProductCode={defaultProductCode}
+              showToast={showToast}
+              refreshToken={hubRequestsRefresh}
+              onChanged={() => {
+                fetchExchangeData();
+                fetchAllBloodUnits();
+              }}
+            />
 
             {/* แสดง Feed กระดานแลกเปลี่ยน */}
             <div className="inventory-exchange-feed-layout" style={{ display: "flex", gap: "20px", marginBottom: "25px" }}>

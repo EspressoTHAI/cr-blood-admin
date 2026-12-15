@@ -28,8 +28,10 @@ export default function ExchangeMatchModal({
   onClose,
   onMatched,
   showToast,
+  // อนุมัติคำขอส่งตรงถึง รพ.ศูนย์: บังคับแลกกลับ (ไม่มีโหมดรับอย่างเดียว)
+  requireReturnBag = false,
 }) {
-  const [mode, setMode] = useState("receive");
+  const [mode, setMode] = useState(requireReturnBag ? "swap" : "receive");
   const [form, setForm] = useState({
     bagNumber: "",
     bloodType: norm(post?.bloodType) || "O",
@@ -118,7 +120,7 @@ export default function ExchangeMatchModal({
       <form className="emm-root" onSubmit={handleSubmit}>
         <div className="emm-header">
           <div>
-            <h3 id="emm-title">กดรับสลับคลังย่อย</h3>
+            <h3 id="emm-title">{requireReturnBag ? "อนุมัติคำขอแลกเปลี่ยน" : "กดรับสลับคลังย่อย"}</h3>
             <p>
               ถุง {post?.bagNumber} • หมู่ {post?.bloodType} • จาก {sourceHospitalName || "-"}
             </p>
@@ -126,6 +128,14 @@ export default function ExchangeMatchModal({
           <button type="button" className="emm-close" onClick={onClose} disabled={busy} aria-label="ปิด">✕</button>
         </div>
 
+        {requireReturnBag && (
+          <div className="emm-note">
+            การอนุมัติจะตัดยอดคลังของโรงพยาบาลผู้ส่งคำขอทันที และต้องระบุถุงของโรงพยาบาลศูนย์ส่งแลกกลับ 1 ถุง
+            หากแลกไม่ได้ให้ปิดหน้าต่างนี้แล้วกดปฏิเสธคำขอ
+          </div>
+        )}
+
+        {!requireReturnBag && (
         <div className="emm-modes">
           <label className={mode === "receive" ? "emm-mode emm-mode-active" : "emm-mode"}>
             <input type="radio" name="emm-mode" checked={mode === "receive"} onChange={() => setMode("receive")} disabled={busy} />
@@ -136,6 +146,7 @@ export default function ExchangeMatchModal({
             <span><b>แลกกลับ</b><small>ส่งถุงของเรากลับให้ผู้ประกาศ 1 ถุง</small></span>
           </label>
         </div>
+        )}
 
         {mode === "swap" && (
           <div className="emm-grid">

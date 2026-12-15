@@ -1,0 +1,24 @@
+/* คำขอแลกเปลี่ยนเลือดถึง รพ.ศูนย์ — scope ด้วย .her-root */
+.her-root { margin-bottom: 25px; padding: 15px; border: 1px solid #fcd34d; border-radius: 10px; background: #fffbeb; }
+.her-root .her-title { display: flex; align-items: center; gap: 8px; margin: 0 0 6px; color: #b45309; font-size: 14px; font-weight: 700; }
+.her-root .her-count { min-width: 20px; padding: 1px 7px; border-radius: 999px; background: #dc2626; color: #fff; font-size: 11px; text-align: center; }
+.her-root .her-hint { margin: 0 0 12px; color: #78350f; font-size: 12px; line-height: 1.5; }
+.her-root .her-empty { padding: 8px 0; color: #ca8a04; font-size: 12px; }
+.her-root .her-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; padding: 10px 12px; border: 1px solid #e2e8f0; border-radius: 8px; background: #fff; font-size: 12px; }
+.her-root .her-card-main { min-width: 0; overflow-wrap: anywhere; }
+.her-root .her-meta { margin-top: 4px; color: #475569; line-height: 1.6; }
+.her-root .her-days { margin-left: 6px; padding: 1px 6px; border-radius: 4px; background: #dcfce7; color: #166534; font-weight: 700; }
+.her-root .her-days-bad { background: #fee2e2; color: #b91c1c; }
+.her-root .her-warn { margin-top: 4px; color: #b91c1c; font-weight: 700; }
+.her-root .her-actions { display: flex; flex-shrink: 0; gap: 8px; }
+.her-root button.her-approve, .her-root button.her-reject { min-height: 32px; padding: 0 14px; border-radius: 6px; font-size: 12px; font-weight: 700; cursor: pointer; }
+.her-root button.her-approve { border: 1px solid #16a34a; background: #16a34a; color: #fff; }
+.her-root button.her-reject { border: 1px solid #dc2626; background: #fef2f2; color: #b91c1c; }
+.her-root button:disabled { opacity: .5; cursor: not-allowed; }
+.her-root .her-badge { flex-shrink: 0; padding: 3px 9px; border-radius: 999px; background: #fef3c7; color: #92400e; font-weight: 700; }
+.her-root .her-rejected h4 { margin: 12px 0 6px; color: #b91c1c; font-size: 12px; }
+.her-root .her-card-rejected { border-color: #fecaca; background: #fef2f2; }
+@media (max-width: 600px) {
+  .her-root .her-card { flex-direction: column; align-items: stretch; }
+  .her-root .her-actions { justify-content: flex-end; }
+}
