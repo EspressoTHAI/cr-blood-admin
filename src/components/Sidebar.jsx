@@ -1,11 +1,13 @@
 import React from "react";
 import Icon from "../components/Icon";
+import "./SidebarAlertDot.css";
 
 function Sidebar({
   currentTab,
   setCurrentTab,
   refillUnreadCount,
   exchangeBadgeCount,
+  unrecordedOverdueCount = 0,
   isHubAdmin = false,
 }) {
   const menuItems = [
@@ -26,6 +28,9 @@ function Sidebar({
       badge: exchangeBadgeCount,
       badgeLabel: "รายการแลกเปลี่ยนเลือด",
       badgeClass: "exchange",
+      // จุดเตือน: มีถุงเลือดเลยวันหมดอายุที่ยังไม่ได้บันทึกการใช้งาน (ไม่แสดงตัวเลข เพื่อไม่ปนกับ Badge แลกเปลี่ยน)
+      alertDot: Number(unrecordedOverdueCount) > 0,
+      alertDotLabel: `มีถุงเลือดเลยวันหมดอายุที่ยังไม่ได้บันทึกการใช้งาน ${unrecordedOverdueCount} ถุง`,
     },
     {
       id: "patient-refill",
@@ -82,7 +87,19 @@ function Sidebar({
               aria-current={isActive ? "page" : undefined}
             >
               <span className="sidebar-menu-label">
-                <Icon name={item.icon} size={18} />
+                {item.alertDot ? (
+                  <span
+                    className="sidebar-icon-wrap"
+                    title={item.alertDotLabel}
+                    aria-label={item.alertDotLabel}
+                    role="img"
+                  >
+                    <Icon name={item.icon} size={18} />
+                    <span className="sidebar-alert-dot" aria-hidden="true" />
+                  </span>
+                ) : (
+                  <Icon name={item.icon} size={18} />
+                )}
                 <span className="sidebar-menu-text">{item.label}</span>
               </span>
 

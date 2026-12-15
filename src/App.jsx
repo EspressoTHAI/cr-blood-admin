@@ -31,6 +31,7 @@ import VersionHistory from "./components/VersionHistory";
 import { APP_VERSION } from "./data/changelog";
 import Icon from "./components/Icon";
 import PushNotificationSettings from "./components/PushNotificationSettings";
+import UnrecordedUsageBanner from "./components/UnrecordedUsageBanner";
 import {
   apiFetch,
   API_BASE_URL,
@@ -60,6 +61,8 @@ function App() {
   // 🟢 State ตัวเลขแจ้งเตือน Badge
   const [refillUnreadCount, setRefillUnreadCount] = useState(0);
   const [exchangeBadgeCount, setExchangeBadgeCount] = useState(0);
+  // จำนวนถุงเลือดที่เลยวันหมดอายุแต่ยังไม่ได้บันทึกการใช้งาน (ใช้แสดงจุดเตือนที่เมนูจัดการคลังเลือด)
+  const [unrecordedOverdueCount, setUnrecordedOverdueCount] = useState(0);
 
   const [visibleHospitals, setVisibleHospitals] = useState({});
 
@@ -178,6 +181,25 @@ function App() {
       .catch((err) => console.error("Error fetching exchange badge:", err));
   };
 
+  // จุดเตือนถุงเลยวันหมดอายุที่ยังไม่บันทึกการใช้งาน: ดึงเฉพาะจำนวน (summaryOnly) ไม่ดึงรายการถุง
+  const fetchUnrecordedOverdueCount = () => {
+    const hospId = parseInt(currentUser.hospitalId, 10) || 1;
+
+    apiFetch(`${API_BASE_URL}/api/unrecorded-usage/${hospId}?summaryOnly=true`, {})
+      .then((res) => {
+        if (res.status === 401) {
+          handleUnauthorized();
+          return null;
+        }
+        if (!res.ok) return null;
+        return res.json();
+      })
+      .then((data) => {
+        if (data) setUnrecordedOverdueCount(Number(data.overdueCount ?? data.OverdueCount ?? 0));
+      })
+      .catch((err) => console.error("Error fetching unrecorded usage count:", err));
+  };
+
   const fetchPendingRequests = () => {
     apiFetch(`${API_BASE_URL}/api/BloodBank/requests/pending`, {})
       .then((res) => {
@@ -235,6 +257,18 @@ function App() {
       }, 5000);
 
       return () => clearInterval(timer);
+    }
+  }, [isLoggedIn, authToken, currentUser.hospitalId]);
+
+  // จุดเตือนถุงค้างบันทึก: โหลดตอนเข้าสู่ระบบ แล้วทุก 5 นาที (ช้ากว่า polling หลัก เพราะตัวเลขเปลี่ยนไม่บ่อย)
+  useEffect(() => {
+    if (isLoggedIn && authToken) {
+      const first = setTimeout(fetchUnrecordedOverdueCount, 0);
+      const timer = setInterval(fetchUnrecordedOverdueCount, 5 * 60 * 1000);
+      return () => {
+        clearTimeout(first);
+        clearInterval(timer);
+      };
     }
   }, [isLoggedIn, authToken, currentUser.hospitalId]);
 
@@ -537,10 +571,29 @@ function App() {
           setCurrentTab={setCurrentTab}
           refillUnreadCount={refillUnreadCount}
           exchangeBadgeCount={exchangeBadgeCount}
+          unrecordedOverdueCount={unrecordedOverdueCount}
           isHubAdmin={String(currentUser.role || "").toUpperCase() === "HUB_ADMIN"}
         />
 
         <section className="white-content-card" aria-label="เนื้อหาหน้าปัจจุบัน">
+          {/* แถบแจ้งเตือนถุงเลือดที่ยังไม่ได้บันทึกการใช้งาน (เฉพาะ รพ.ของผู้ใช้ และเฉพาะหน้าจัดการคลังเลือด) */}
+          {currentTab === "inventory" && (
+          <UnrecordedUsageBanner
+            apiBaseUrl={API_BASE_URL}
+            hospitalId={parseInt(currentUser.hospitalId, 10) || 1}
+            showToast={showToast}
+            onRecordUse={(bagNumber) => {
+              setBarcodeQuery(bagNumber);
+              setCurrentTab("inventory");
+              showToast(`ไปที่แท็บ "ตัดยอด" เพื่อบันทึกการใช้ถุง ${bagNumber}`);
+            }}
+            onChanged={() => {
+              fetchRealHospitalsStock();
+              fetchUnrecordedOverdueCount();
+            }}
+          />
+          )}
+
           {currentTab === "dashboard" && (
             <Dashboard
               user={currentUser}

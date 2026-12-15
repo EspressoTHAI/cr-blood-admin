@@ -1,0 +1,44 @@
+/* แถบแจ้งเตือนถุงเลือดค้างบันทึกการใช้งาน — scope ด้วย .ub-root / .ub-overlay */
+.ub-root { margin-bottom: 14px; }
+.ub-root .ub-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 14px; border-radius: 10px; border: 1px solid; font-size: 13px; }
+.ub-root .ub-bar-bad { background: #fef2f2; border-color: #fca5a5; color: #7f1d1d; }
+.ub-root .ub-bar-warn { background: #fffbeb; border-color: #fcd34d; color: #78350f; }
+.ub-root .ub-bar-ok { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+.ub-root .ub-bar-text { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ub-root .ub-bar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.ub-root .ub-chip, .ub-overlay .ub-chip { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.ub-root .ub-chip-bad, .ub-overlay .ub-chip-bad { background: #fee2e2; color: #b91c1c; }
+.ub-root .ub-chip-warn, .ub-overlay .ub-chip-warn { background: #fef3c7; color: #92400e; }
+
+.ub-root .ub-btn, .ub-overlay .ub-btn { min-height: 32px; padding: 0 12px; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; color: #334155; font-size: 12px; font-weight: 700; cursor: pointer; }
+.ub-root .ub-btn-primary, .ub-overlay .ub-btn-primary { border-color: #0284c7; background: #0284c7; color: #fff; }
+.ub-root .ub-btn-danger, .ub-overlay .ub-btn-danger { border-color: #dc2626; background: #dc2626; color: #fff; }
+.ub-root .ub-btn:disabled, .ub-overlay .ub-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+.ub-overlay { position: fixed; inset: 0; z-index: 3000; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(15, 23, 42, .45); }
+.ub-overlay.ub-overlay-top { z-index: 3100; }
+.ub-overlay .ub-modal { display: grid; gap: 12px; width: min(520px, 100%); max-height: calc(100vh - 32px); overflow-y: auto; padding: 20px; border-radius: 14px; background: #fff; color: #1e293b; box-shadow: 0 20px 50px rgba(15, 23, 42, .25); box-sizing: border-box; }
+.ub-overlay .ub-modal-wide { width: min(860px, 100%); }
+.ub-overlay .ub-modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ub-overlay .ub-modal-head h3 { margin: 0; font-size: 16px; }
+.ub-overlay .ub-close { border: none; background: transparent; color: #64748b; font-size: 18px; cursor: pointer; }
+.ub-overlay .ub-hint { margin: 0; color: #475569; font-size: 12px; line-height: 1.6; }
+.ub-overlay .ub-warn { margin: 0; color: #b45309; font-size: 12px; font-weight: 700; }
+.ub-overlay .ub-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ub-overlay .ub-grid-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.ub-overlay .ub-field { display: grid; gap: 4px; min-width: 0; color: #475569; font-size: 12px; font-weight: 600; }
+.ub-overlay .ub-field input, .ub-overlay .ub-field select { width: 100%; box-sizing: border-box; height: 36px; padding: 0 8px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; color: #1e293b; font-size: 13px; }
+.ub-overlay .ub-table-wrap { max-height: 50vh; overflow: auto; border: 1px solid #e2e8f0; border-radius: 8px; }
+.ub-overlay .ub-table-short { max-height: 200px; }
+.ub-overlay .ub-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.ub-overlay .ub-table th { position: sticky; top: 0; padding: 8px; background: #f1f5f9; text-align: left; }
+.ub-overlay .ub-table td { padding: 7px 8px; border-top: 1px solid #e2e8f0; }
+.ub-overlay .ub-row-actions { display: flex; gap: 6px; justify-content: flex-end; white-space: nowrap; }
+.ub-overlay .ub-counted { display: flex; align-items: flex-start; gap: 8px; padding: 10px 12px; border: 1px solid #fcd34d; border-radius: 8px; background: #fffbeb; color: #78350f; font-size: 12px; line-height: 1.5; cursor: pointer; }
+.ub-overlay .ub-counted input { margin-top: 2px; }
+.ub-overlay .ub-error { padding: 10px 12px; border: 1px solid #fecaca; border-radius: 8px; background: #fef2f2; color: #b91c1c; font-size: 13px; }
+.ub-overlay .ub-footer { display: flex; justify-content: flex-end; gap: 8px; }
+.ub-overlay .ub-footer-start { justify-content: flex-start; }
+@media (max-width: 700px) {
+  .ub-overlay .ub-grid, .ub-overlay .ub-grid-5 { grid-template-columns: minmax(0, 1fr); }
+}
