@@ -127,7 +127,10 @@ builder.Services
             RequireExpirationTime = true,
             RequireSignedTokens = true
         };
-    });
+    })
+    // ใช้เฉพาะ AgentController (HosXP agent) — ไม่เปลี่ยน scheme เริ่มต้นของระบบ
+    .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, CrBloodBank.Api.Services.AgentKeyAuthHandler>(
+        CrBloodBank.Api.Services.AgentKeyAuthHandler.SchemeName, null);
 
 builder.Services.AddAuthorization();
 
