@@ -1,5 +1,15 @@
 /* บรรทัดบนสุดของไฟล์ src/App.css */
-@import url('https://fonts.googleapis.com/css2?family=Kanit:wght@300;400;500;600;700&display=swap');
+/* ฟอนต์ Kanit ฝังในโปรแกรม (ไม่พึ่ง Google Fonts เพื่อให้เครือข่าย รพ. ที่บล็อก/ช้าไม่กระทบ) */
+@import "@fontsource/kanit/thai-300.css";
+@import "@fontsource/kanit/thai-400.css";
+@import "@fontsource/kanit/thai-500.css";
+@import "@fontsource/kanit/thai-600.css";
+@import "@fontsource/kanit/thai-700.css";
+@import "@fontsource/kanit/latin-300.css";
+@import "@fontsource/kanit/latin-400.css";
+@import "@fontsource/kanit/latin-500.css";
+@import "@fontsource/kanit/latin-600.css";
+@import "@fontsource/kanit/latin-700.css";
 
 /* บังคับกฎครอบจักรวาลให้ทุกองค์ประกอบเปลี่ยนมาใช้ฟอนต์ Kanit 100% */
 * {
