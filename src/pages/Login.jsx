@@ -363,6 +363,19 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                 "ยืนยันตัวตนผ่าน Provider Authentication"
               )}
             </button>
+            <div
+              style={{
+                marginTop: "12px",
+                fontSize: "12px",
+                lineHeight: 1.6,
+                textAlign: "center",
+                color: "#475569",
+              }}
+            >
+              หากไม่ได้รับรหัส OTP ภายใน 2 นาที กรุณารอสักครู่แล้วลองใหม่
+              ไม่ควรกดขอรหัสซ้ำหลายครั้งติดกัน
+              หากยังไม่ได้รับ ให้ติดต่อผู้ดูแลระบบ (Admin)
+            </div>
           </div>
         ) : (
           <>
