@@ -2097,6 +2097,156 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // ============================================================
+        // ขอสำรองคลังหลายหมู่เลือด/หลายส่วนประกอบในใบเดียว (Stock เท่านั้น)
+        // - สร้างคำขอแยกตามหมู่เลือด + ส่วนประกอบ ใน transaction เดียว (ผิดรายการใดรายการหนึ่ง = ไม่บันทึกเลย)
+        // - แต่ละรายการเป็นคำขอปกติเหมือน requests/create (กระดาน อนุมัติ จ่าย ติดตามแยกตามรายการเหมือนเดิม)
+        // - แจ้งเตือน/Push ถึง HUB_ADMIN ครั้งเดียวต่อใบ
+        // ============================================================
+        [HttpPost("requests/create-batch")]
+        public async Task<IActionResult> CreateBloodRequestBatch([FromBody] BloodRequestBatchCreateDto dto)
+        {
+            if (dto == null)
+                return BadRequest(new { success = false, message = "ข้อมูลไม่ถูกต้อง" });
+
+            var requester = CurrentUserId.HasValue
+                ? await _context.Users
+                    .AsNoTracking()
+                    .Where(u => u.Id == CurrentUserId.Value)
+                    .Select(u => new { u.HospitalId, u.NationId })
+                    .FirstOrDefaultAsync()
+                : null;
+            if (requester == null)
+                return Unauthorized(new { success = false, message = "ไม่พบข้อมูลผู้ใช้งาน กรุณาเข้าสู่ระบบใหม่" });
+
+            var missingProfileItems = new List<string>();
+            if (!requester.HospitalId.HasValue) missingProfileItems.Add("โรงพยาบาลต้นสังกัด");
+            if (string.IsNullOrWhiteSpace(requester.NationId)) missingProfileItems.Add("เลขบัตรประจำตัวประชาชน");
+            if (missingProfileItems.Count > 0)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    code = "PROFILE_INCOMPLETE",
+                    message = $"ข้อมูลผู้ใช้งานยังไม่ได้รับการอัปเดต ({string.Join(" / ", missingProfileItems)}) โปรดติดต่อผู้ดูแลระบบ (Admin) ก่อนใช้งาน"
+                });
+            }
+
+            if (dto.RequestingHospitalId != requester.HospitalId.Value)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new
+                {
+                    success = false,
+                    code = "HOSPITAL_MISMATCH",
+                    message = "โรงพยาบาลในใบคำขอไม่ตรงกับโรงพยาบาลต้นสังกัดของบัญชี กรุณาออกจากระบบแล้วเข้าสู่ระบบใหม่"
+                });
+            }
+
+            if (string.IsNullOrWhiteSpace(dto.RequestReason))
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลการขอเบิกสำรองคลัง" });
+
+            const int MaxBatchItems = 40;
+            var allowedBloodTypes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "O", "A", "B", "AB" }; // คอลัมน์ blood_type เป็น enum('O','A','B','AB')
+            var items = (dto.Items ?? new List<BloodRequestBatchItemDto>())
+                .Select(i => new
+                {
+                    BloodType = (i.BloodType ?? string.Empty).Trim(),
+                    ProductCode = (i.ProductCode ?? string.Empty).Trim(),
+                    i.Amount
+                })
+                .ToList();
+
+            if (items.Count == 0)
+                return BadRequest(new { success = false, message = "กรุณาระบุหมู่เลือดและจำนวนที่ต้องการอย่างน้อย 1 รายการ" });
+            if (items.Count > MaxBatchItems)
+                return BadRequest(new { success = false, message = $"ขอได้ไม่เกิน {MaxBatchItems} รายการต่อใบ" });
+            if (items.Any(i => !allowedBloodTypes.Contains(i.BloodType) || string.IsNullOrWhiteSpace(i.ProductCode) || i.Amount <= 0))
+                return BadRequest(new { success = false, message = "รายการไม่ถูกต้อง: ตรวจสอบหมู่เลือด ส่วนประกอบ และจำนวน (ต้องมากกว่า 0)" });
+            if (items.GroupBy(i => (i.BloodType.ToUpperInvariant(), i.ProductCode.ToUpperInvariant())).Any(g => g.Count() > 1))
+                return BadRequest(new { success = false, message = "พบรายการหมู่เลือด/ส่วนประกอบซ้ำกันในใบเดียว" });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var urgency = string.IsNullOrWhiteSpace(dto.Urgency) ? "Normal" : dto.Urgency;
+                var created = new List<BloodRequest>();
+
+                foreach (var item in items)
+                {
+                    var request = new BloodRequest
+                    {
+                        RequestingHospitalId = dto.RequestingHospitalId,
+                        RequestType = "Stock",
+                        RequestReason = dto.RequestReason,
+                        Urgency = urgency,
+                        BloodType = item.BloodType,
+                        productCode = item.ProductCode,
+                        Amount = item.Amount,
+                        ApprovedQuantity = 0,
+                        OutstandingQuantity = 0,
+                        Status = "Submitted",
+                        CreatedAt = DateTime.Now
+                    };
+                    _context.BloodRequests.Add(request);
+                    created.Add(request);
+                }
+                await _context.SaveChangesAsync();
+
+                foreach (var request in created)
+                {
+                    await AddTimelineLogAsync(
+                        request.Id,
+                        "Submitted",
+                        $"ส่งคำขอเบิกสำรองคลัง {request.productCode} หมู่ {request.BloodType} จำนวน {request.Amount} Unit (สาเหตุ: {request.RequestReason}) [ส่งพร้อมกัน {created.Count} รายการในใบเดียว]",
+                        CurrentUserId);
+                }
+
+                var requestingHospital = await _context.Hospitals.FindAsync(dto.RequestingHospitalId);
+                string hospName = requestingHospital?.name ?? $"รพ. รหัส #{dto.RequestingHospitalId}";
+                int totalUnits = created.Sum(r => r.Amount);
+                string ids = string.Join(", ", created.Select(r => "#" + r.Id));
+
+                var hubAdmins = await _context.Users.Where(u => u.Role == "HUB_ADMIN").ToListAsync();
+                foreach (var admin in hubAdmins)
+                {
+                    _context.Notifications.Add(new Notification
+                    {
+                        UserId = admin.Id,
+                        ReferenceType = "BloodRequest",
+                        ReferenceId = created[0].Id,
+                        Title = "มีคำขอเบิกเลือดใหม่",
+                        Message = $"{hospName} ส่งคำขอเบิกสำรองคลัง {created.Count} รายการ รวม {totalUnits} ถุง ({ids})",
+                        Type = "Submitted",
+                        IsRead = false,
+                        CreatedAt = DateTime.Now
+                    });
+                }
+                await _context.SaveChangesAsync();
+
+                await transaction.CommitAsync();
+
+                await FirePushToUsersAsync(
+                    hubAdmins.Select(u => u.Id),
+                    "🩸 มีคำขอเบิกเลือดใหม่",
+                    "มีคำขอเบิกเลือดใหม่ กรุณาเข้าสู่ระบบ CRHRBU เพื่อดูรายละเอียด",
+                    "./");
+
+                return Ok(new
+                {
+                    success = true,
+                    requestIds = created.Select(r => r.Id).ToList(),
+                    count = created.Count,
+                    totalUnits,
+                    message = $"บันทึกใบเบิกเลือดสำรองคลัง {created.Count} รายการเรียบร้อยแล้ว (สถานะ: Submitted)"
+                });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = ex.Message });
+            }
+        }
+
         [HttpPut("requests/acknowledge/{id}")]
         public async Task<IActionResult> AcknowledgeRequest(int id, [FromQuery] int userId)
         {
@@ -7214,6 +7364,21 @@ namespace CrBloodBank.Api.Controllers
             public string ProductCode { get; set; } = "PRC";
             public int Amount { get; set; }
             public List<DonorItemDto>? Donors { get; set; }
+        }
+
+        public class BloodRequestBatchCreateDto
+        {
+            public int RequestingHospitalId { get; set; }
+            public string? RequestReason { get; set; }
+            public string Urgency { get; set; } = "Normal";
+            public List<BloodRequestBatchItemDto>? Items { get; set; }
+        }
+
+        public class BloodRequestBatchItemDto
+        {
+            public string? BloodType { get; set; }
+            public string? ProductCode { get; set; }
+            public int Amount { get; set; }
         }
 
         public class DonorItemDto

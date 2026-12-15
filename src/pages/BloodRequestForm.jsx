@@ -40,6 +40,25 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
 
   const [donors, setDonors] = useState([{ ...initialDonorState }]);
 
+  // 🎯 โหมดสำรองคลัง: กรอกจำนวนเป็นตาราง หมู่เลือด × ส่วนประกอบ (คีย์ "หมู่|รหัสส่วนประกอบ")
+  const [stockItems, setStockItems] = useState({});
+  const STOCK_BLOOD_GROUPS = ["O", "A", "B", "AB"];
+  const stockKey = (group, code) => `${group}|${code}`;
+  const updateStockItem = (group, code, value) => {
+    const clean = value.replace(/[^\d]/g, "").slice(0, 4);
+    setStockItems((prev) => ({ ...prev, [stockKey(group, code)]: clean }));
+  };
+  const buildStockItemList = () =>
+    STOCK_BLOOD_GROUPS.flatMap((group) =>
+      bloodProducts
+        .map((p) => ({
+          bloodType: group,
+          productCode: p.productCode,
+          amount: parseInt(stockItems[stockKey(group, p.productCode)] || "0", 10) || 0,
+        }))
+        .filter((item) => item.amount > 0),
+    );
+
   const [bloodProducts, setBloodProducts] = useState([]);
   const [isGuidelineModalOpen, setIsGuidelineModalOpen] = useState(false);
   const [isAgreed, setIsAgreed] = useState(false);
@@ -175,7 +194,7 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       return;
     }
 
-    if (requestForm.amount === "" || Number(requestForm.amount) <= 0 || !Number.isFinite(Number(requestForm.amount))) {
+    if (requestType === "patient" && (requestForm.amount === "" || Number(requestForm.amount) <= 0 || !Number.isFinite(Number(requestForm.amount)))) {
       showToast("⚠️ จำนวนยูนิตที่ขอเบิกต้องมากกว่า 0");
       return;
     }
@@ -242,8 +261,12 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
         return;
       }
     } else if (requestType === "stock") {
-      if (!requestForm.productCode || !requestForm.requestReason) {
-        showToast("⚠️ กรุณาเลือกผลิตภัณฑ์ และระบุเหตุผลการขอสำรองคลัง");
+      if (!requestForm.requestReason) {
+        showToast("⚠️ กรุณาระบุเหตุผลการขอสำรองคลัง");
+        return;
+      }
+      if (buildStockItemList().length === 0) {
+        showToast("⚠️ กรุณากรอกจำนวนที่ต้องการอย่างน้อย 1 ช่อง (หมู่เลือด × ส่วนประกอบ)");
         return;
       }
       if (
@@ -268,6 +291,46 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
     }
 
     const currentHospitalId = user?.hospitalId || user?.hospital_id;
+
+    // 🎯 สำรองคลัง: ส่งหลายหมู่เลือด/ส่วนประกอบในใบเดียว ผ่าน requests/create-batch
+    if (requestType === "stock") {
+      const batchPayload = {
+        requestingHospitalId: currentHospitalId ? parseInt(currentHospitalId) : null,
+        requestReason:
+          requestForm.requestReason === "อื่นๆ"
+            ? `อื่นๆ: ${requestForm.otherReason.trim()}`
+            : requestForm.requestReason,
+        urgency: requestForm.urgency,
+        items: buildStockItemList(),
+      };
+
+      apiFetch(`${apiBaseUrl}/api/bloodbank/requests/create-batch`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(batchPayload),
+      })
+        .then(async (res) => {
+          const body = await res.json().catch(() => null);
+          if (!res.ok) {
+            if (body?.code === "PROFILE_INCOMPLETE") {
+              setProfileStatus((prev) => ({ ...(prev || {}), isComplete: false }));
+              setIsGuidelineModalOpen(false);
+            }
+            throw new Error(body?.message || "ไม่สามารถบันทึกได้");
+          }
+          return body;
+        })
+        .then((body) => {
+          showToast(`💾 ${body?.message || "บันทึกใบคำขอเบิกสำรองคลังสำเร็จ!"}`);
+          setStockItems({});
+          setRequestForm((prev) => ({ ...prev, requestReason: "", otherReason: "", urgency: "Normal" }));
+          setIsGuidelineModalOpen(false);
+          setIsAgreed(false);
+          if (onFormSuccess) onFormSuccess();
+        })
+        .catch((err) => showToast(`❌ เกิดข้อผิดพลาด: ${err.message}`));
+      return;
+    }
 
     // Filter และ Map Donors Payload
     const cleanDonorsPayload =
@@ -797,6 +860,61 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
             ๓. ชนิดส่วนประกอบของโลหิตและจำนวนยูนิตที่ประสงค์เบิก
           </div>
           <div className="component-selection-box">
+            {requestType === "stock" ? (
+              <div className="input-block">
+                <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "8px" }}>
+                  กรอกจำนวนเฉพาะช่องที่ต้องการ (เว้นว่าง = ไม่ขอ) ส่งครั้งเดียวได้หลายหมู่เลือดและหลายส่วนประกอบ
+                  ระบบจะแยกเป็นรายการตามหมู่เลือดบนกระดานให้เหมือนเดิม
+                </div>
+                <div style={{ overflowX: "auto" }}>
+                  <table style={{ borderCollapse: "collapse", width: "100%", minWidth: "360px" }}>
+                    <thead>
+                      <tr>
+                        <th style={{ textAlign: "left", padding: "8px", fontSize: "13px", borderBottom: "1px solid #e2e8f0" }}>
+                          หมู่เลือด
+                        </th>
+                        {bloodProducts.map((p) => (
+                          <th
+                            key={p.id}
+                            title={p.productName}
+                            style={{ padding: "8px", fontSize: "13px", borderBottom: "1px solid #e2e8f0", textAlign: "center" }}
+                          >
+                            {p.productCode}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {STOCK_BLOOD_GROUPS.map((group) => (
+                        <tr key={group}>
+                          <td style={{ padding: "8px", fontWeight: "bold", borderBottom: "1px solid #f1f5f9" }}>
+                            หมู่ {group}
+                          </td>
+                          {bloodProducts.map((p) => (
+                            <td key={p.id} style={{ padding: "6px", borderBottom: "1px solid #f1f5f9", textAlign: "center" }}>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                aria-label={`หมู่ ${group} ${p.productCode}`}
+                                value={stockItems[stockKey(group, p.productCode)] || ""}
+                                onChange={(e) => updateStockItem(group, p.productCode, e.target.value)}
+                                className="form-control-modern"
+                                style={{ width: "70px", textAlign: "center" }}
+                              />
+                            </td>
+                          ))}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div style={{ marginTop: "10px", fontSize: "13px", color: "#0369a1", fontWeight: 600 }}>
+                  รวม {buildStockItemList().length} รายการ /{" "}
+                  {buildStockItemList().reduce((sum, item) => sum + item.amount, 0)} ยูนิต
+                </div>
+              </div>
+            ) : (
+            <>
             <div className="form-group-grid">
               <div className="input-block">
                 <label>หมู่โลหิตหลัก (ABO Group)</label>
@@ -889,6 +1007,8 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
                 </div>
               </div>
             </div>
+            </>
+            )}
 
             {/* Dynamic Donors Section (Rearranged Layout) */}
             {requestType === "patient" && (
