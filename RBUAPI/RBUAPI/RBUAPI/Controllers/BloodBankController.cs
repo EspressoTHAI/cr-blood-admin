@@ -6260,6 +6260,83 @@ namespace CrBloodBank.Api.Controllers
             }
         }
 
+        // รพ.ต้นทางยกเลิกคำขอที่ส่งถึง รพ.ศูนย์เอง (ทำได้เฉพาะตอนยังรออนุมัติ = PENDING_HUB)
+        // ถุงในคลังกลับเป็น Available ไม่ตัดยอด; ใช้ marker คนละตัวกับ "ปฏิเสธ" จึงไม่ขึ้นในรายการถูกปฏิเสธ
+        [HttpPost("exchange/hub/cancel/{id}")]
+        public async Task<IActionResult> CancelHubExchangeRequest(int id, [FromBody] ExchangePostCancelDto dto)
+        {
+            if (dto == null || string.IsNullOrWhiteSpace(dto.Reason))
+                return BadRequest(new { success = false, message = "กรุณาระบุเหตุผลในการยกเลิกคำขอ" });
+
+            using var transaction = await _context.Database.BeginTransactionAsync();
+            try
+            {
+                var post = await _context.BloodExchangePosts.FirstOrDefaultAsync(p => p.Id == id);
+                if (post == null) return NotFound(new { success = false, message = "ไม่พบคำขอนี้" });
+                if (!CanAccessHospital(post.SourceHospitalId)) return ForbiddenScope();
+                if (post.Status != ExchangePendingHubStatus || post.TargetHospitalId != ExchangeHubHospitalId)
+                    return Conflict(new { success = false, message = "ยกเลิกไม่ได้ เนื่องจากคำขอถูกอนุมัติ ปฏิเสธ หรือปิดรายการไปแล้ว" });
+
+                // Compare-and-set ป้องกันการยกเลิกชนกับการอนุมัติของ รพ.ศูนย์
+                var changed = await _context.BloodExchangePosts
+                    .Where(p => p.Id == id && p.Status == ExchangePendingHubStatus && p.SourceHospitalId == post.SourceHospitalId)
+                    .ExecuteUpdateAsync(setters => setters.SetProperty(p => p.Status, "CANCELLED"));
+                if (changed == 0)
+                    return Conflict(new { success = false, message = "คำขอนี้ถูกอนุมัติหรือปฏิเสธไปแล้ว กรุณาโหลดข้อมูลใหม่" });
+
+                var cancelledAt = DateTime.Now;
+                var reason = dto.Reason.Trim();
+                post.Status = "CANCELLED";
+                post.Note = (post.Note ?? string.Empty) +
+                    $" [ยกเลิกโดย รพ.ต้นทาง เมื่อ {cancelledAt.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)} โดย UserId {CurrentUserId?.ToString() ?? "ไม่ทราบ"}: {reason}]";
+
+                var bloodUnit = await _context.BloodUnits.FirstOrDefaultAsync(b => b.BagNumber.ToUpper() == post.BagNumber.ToUpper());
+                if (bloodUnit != null && bloodUnit.HospitalId == post.SourceHospitalId && bloodUnit.Status == "PendingExchange")
+                {
+                    bloodUnit.Status = "Available";
+                    _context.BloodUnitHistories.Add(new BloodUnitHistory
+                    {
+                        BloodUnitId = bloodUnit.Id,
+                        BagNumber = bloodUnit.BagNumber,
+                        LocationId = post.SourceHospitalId,
+                        UserId = CurrentUserId,
+                        ActionType = "ExchangeHubCancelled",
+                        OldStatus = "PendingExchange",
+                        NewStatus = "Available",
+                        Remarks = $"รพ.ต้นทางยกเลิกคำขอแลกเปลี่ยนถึง รพ.ศูนย์ #{id}: {reason}"
+                    });
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                // ── Push: แจ้งผู้ดูแล รพ.ศูนย์ว่าคำขอถูกยกเลิก ──
+                try
+                {
+                    var hubUserIds = await _context.Users
+                        .Where(u => u.Role == "HUB_ADMIN")
+                        .Select(u => u.Id)
+                        .ToListAsync();
+                    await FirePushToUsersAsync(
+                        hubUserIds,
+                        "↩️ โรงพยาบาลต้นทางยกเลิกคำขอแลกเปลี่ยนเลือด",
+                        $"คำขอแลกเปลี่ยนถุง {post.BagNumber} ถูกยกเลิกโดยโรงพยาบาลต้นทางแล้ว",
+                        "./");
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "Push exchange/hub/cancel: แจ้งผู้ใช้งานไม่สำเร็จ");
+                }
+
+                return Ok(new { success = true, message = "ยกเลิกคำขอเรียบร้อยแล้ว ถุงเลือดกลับเป็นสถานะพร้อมใช้" });
+            }
+            catch (Exception ex)
+            {
+                await transaction.RollbackAsync();
+                return StatusCode(500, new { success = false, message = "เกิดข้อผิดพลาดในการยกเลิกคำขอ", error = ex.Message });
+            }
+        }
+
         [HttpPost("minstock/update")]
         [Authorize(Roles = "HUB_ADMIN")]
         public async Task<IActionResult> UpdateMinStocks([FromBody] List<MinStockUpdateRequest> requests)

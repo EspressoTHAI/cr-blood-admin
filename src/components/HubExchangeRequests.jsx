@@ -5,7 +5,7 @@ import "./HubExchangeRequests.css";
 
 // คำขอแลกเปลี่ยนเลือดส่งตรงถึง รพ.ศูนย์
 // - HUB_ADMIN: เห็นคำขอที่รออนุมัติ → อนุมัติ (ต้องมีถุงแลกกลับ ระบบตัดยอดอัตโนมัติ) / ปฏิเสธ (ระบุเหตุผล)
-// - รพ.อื่น: เห็นคำขอของตนที่รออนุมัติ และรายการที่ถูกปฏิเสธล่าสุด
+// - รพ.อื่น: เห็นคำขอของตนที่รออนุมัติ (ยกเลิกเองได้ก่อนอนุมัติ) และรายการที่ถูกปฏิเสธล่าสุด
 // รพ.ศูนย์รับเฉพาะถุงที่เหลืออายุไม่น้อยกว่า HUB_MIN_SHELF_LIFE_DAYS วัน (หลังบ้านตรวจซ้ำทุกครั้ง)
 
 const HUB_MIN_SHELF_LIFE_DAYS = 7;
@@ -64,6 +64,7 @@ export default function HubExchangeRequests({
   const [loading, setLoading] = useState(false);
   const [approvingPost, setApprovingPost] = useState(null);
   const [rejectingId, setRejectingId] = useState(null);
+  const [cancellingId, setCancellingId] = useState(null);
 
   const load = useCallback(async () => {
     if (!apiBaseUrl || !currentHospitalId) return;
@@ -134,6 +135,39 @@ export default function HubExchangeRequests({
     }
   };
 
+  // รพ.ต้นทางยกเลิกคำขอของตนเองที่ยังรอ รพ.ศูนย์อนุมัติ (ถุงกลับเป็นพร้อมใช้ ไม่ตัดยอด)
+  const handleCancel = async (item) => {
+    const reason = window.prompt(
+      `ระบุเหตุผลในการยกเลิกคำขอแลกเปลี่ยนถุง ${item.bagNumber}\nตัวอย่าง: ต้องการใช้ถุงนี้เอง`,
+      "",
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      showToast("⚠️ กรุณาระบุเหตุผลในการยกเลิกคำขอ");
+      return;
+    }
+    if (!window.confirm(`ยืนยันยกเลิกคำขอแลกเปลี่ยนถุง ${item.bagNumber} ใช่หรือไม่?\nถุงเลือดจะกลับเป็นสถานะพร้อมใช้ในคลังของคุณ`)) return;
+
+    setCancellingId(item.id);
+    try {
+      const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/exchange/hub/cancel/${item.id}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: reason.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) throw new Error(data?.message || "ไม่สามารถยกเลิกคำขอได้");
+      showToast(`✅ ${data?.message || "ยกเลิกคำขอเรียบร้อยแล้ว"}`);
+      load();
+      if (typeof onChanged === "function") onChanged();
+    } catch (err) {
+      showToast(`❌ ${err?.message || "ไม่สามารถยกเลิกคำขอได้"}`);
+      load();
+    } finally {
+      setCancellingId(null);
+    }
+  };
+
   const pending = items.filter((i) => i.status === "PENDING_HUB");
   const rejected = items.filter((i) => i.status !== "PENDING_HUB");
 
@@ -196,7 +230,17 @@ export default function HubExchangeRequests({
                   </button>
                 </div>
               ) : (
-                <span className="her-badge">รอ รพ.ศูนย์อนุมัติ</span>
+                <div className="her-actions">
+                  <span className="her-badge">รอ รพ.ศูนย์อนุมัติ</span>
+                  <button
+                    type="button"
+                    className="her-reject"
+                    disabled={cancellingId === item.id}
+                    onClick={() => handleCancel(item)}
+                  >
+                    {cancellingId === item.id ? "กำลังบันทึก..." : "ยกเลิกคำขอ"}
+                  </button>
+                </div>
               )}
             </div>
           );
