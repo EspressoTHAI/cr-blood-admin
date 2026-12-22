@@ -1,5 +1,5 @@
 import { apiFetch } from "../api/apiClient";
-import React, { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useState } from "react";
 import Icon from "../components/Icon";
 
 const STATUS_CONFIG = {
@@ -67,34 +67,45 @@ export default function RequestTimelineModal({
   requestId,
   apiBaseUrl,
 }) {
-  const [logs, setLogs] = useState([]);
-  const [loading, setLoading] = useState(false);
+  // เก็บผลพร้อม requestId ที่โหลด: แสดงเฉพาะของคำขอที่เปิดอยู่ และ "กำลังโหลด" เมื่อยังไม่ได้ผลของคำขอนี้
+  // (คำนวณจาก state แทนการ setState ใน useEffect)
+  const [timeline, setTimeline] = useState({ requestId: null, logs: [] });
+  const hasTimeline = timeline.requestId != null && String(timeline.requestId) === String(requestId);
+  const logs = hasTimeline ? timeline.logs : [];
+  const loading = Boolean(isOpen && requestId) && !hasTimeline;
+
+  const fetchTimelineLogs = (id, isActive) => {
+    const url = apiBaseUrl
+      ? `${apiBaseUrl}/api/BloodBank/requests/${id}/timeline`
+      : `/api/BloodBank/requests/${id}/timeline`;
+
+    return apiFetch(url)
+      .then((response) => {
+        if (!response.ok) throw new Error("Network response was not ok");
+        return response.json();
+      })
+      .catch((error) => {
+        console.error("Error fetching timeline logs:", error);
+        return [];
+      })
+      .then((data) => {
+        if (isActive()) setTimeline({ requestId: id, logs: data });
+      });
+  };
+
+  // useEffectEvent: โหลดเมื่อเปิด modal หรือเปลี่ยนคำขอ (เหมือนเดิม)
+  const onOpenTimeline = useEffectEvent((id, isActive) => {
+    fetchTimelineLogs(id, isActive);
+  });
 
   useEffect(() => {
-    if (isOpen && requestId) {
-      fetchTimelineLogs();
-    } else {
-      setLogs([]);
-    }
+    if (!isOpen || !requestId) return;
+    let active = true;
+    onOpenTimeline(requestId, () => active);
+    return () => {
+      active = false;
+    };
   }, [isOpen, requestId]);
-
-  const fetchTimelineLogs = async () => {
-    setLoading(true);
-    try {
-      const url = apiBaseUrl
-        ? `${apiBaseUrl}/api/BloodBank/requests/${requestId}/timeline`
-        : `/api/BloodBank/requests/${requestId}/timeline`;
-
-      const response = await apiFetch(url);
-      if (!response.ok) throw new Error("Network response was not ok");
-      const data = await response.json();
-      setLogs(data);
-    } catch (error) {
-      console.error("Error fetching timeline logs:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
 
   if (!isOpen) return null;
 

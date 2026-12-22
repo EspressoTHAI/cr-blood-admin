@@ -1,24 +1,26 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useEffectEvent } from 'react';
 
 function BloodTrackingHistory({ apiBaseUrl, showToast, refreshTrigger }) {
   const [historyData, setHistoryData] = useState([]);
-  const [loading, setLoading] = useState(true);
 
   const fetchHistory = () => {
     fetch(`${apiBaseUrl}/api/bloodbank/requests/history`)
       .then(res => res.json())
       .then(data => {
         setHistoryData(data);
-        setLoading(false);
       })
       .catch(err => {
         showToast(`❌ โหลดประวัติโลจิสติกส์ล้มเหลว: ${err.message}`);
-        setLoading(false);
       });
   };
 
-  useEffect(() => {
+  // useEffectEvent: โหลดใหม่เฉพาะเมื่อ apiBaseUrl / refreshTrigger เปลี่ยน (เหมือนเดิม)
+  const onFetchHistory = useEffectEvent(() => {
     fetchHistory();
+  });
+
+  useEffect(() => {
+    onFetchHistory();
   }, [apiBaseUrl, refreshTrigger]);
 
   return (

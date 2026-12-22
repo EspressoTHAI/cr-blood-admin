@@ -37,7 +37,8 @@ function AdminSettings({ apiBaseUrl, currentUser, showToast }) {
   const isHubAdmin = String(currentUser?.role || "").toUpperCase() === "HUB_ADMIN";
 
   const [sources, setSources] = useState([]);
-  const [loading, setLoading] = useState(false);
+  // โหลดอัตโนมัติตอนเปิดหน้า (HUB_ADMIN) จึงเริ่มต้นเป็น "กำลังโหลด"
+  const [loading, setLoading] = useState(() => isHubAdmin && Boolean(apiBaseUrl));
   const [notInstalled, setNotInstalled] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [form, setForm] = useState(emptyForm);
@@ -45,9 +46,15 @@ function AdminSettings({ apiBaseUrl, currentUser, showToast }) {
   const [editingId, setEditingId] = useState(null);
   const [editDraft, setEditDraft] = useState({ nameTh: "", sourceType: "OTHER" });
 
+  // กดโหลดใหม่ / หลังบันทึก: แสดงสถานะกำลังโหลดแล้วดึงข้อมูล
   const loadSources = async () => {
     setLoading(true);
     setLoadError("");
+    await fetchSources();
+  };
+
+  // ดึงข้อมูล (setState หลัง await เท่านั้น) — ใช้ตรงจาก effect ตอนเปิดหน้า
+  const fetchSources = async () => {
     try {
       const res = await apiFetch(`${apiBaseUrl}/api/blood-sources?includeInactive=true`);
       const body = await res.json().catch(() => ({}));
@@ -58,6 +65,7 @@ function AdminSettings({ apiBaseUrl, currentUser, showToast }) {
       }
       if (!res.ok) throw new Error(body?.message || `โหลดข้อมูลไม่สำเร็จ (Error ${res.status})`);
       setNotInstalled(false);
+      setLoadError("");
       setSources(Array.isArray(body?.data) ? body.data : []);
     } catch (err) {
       setLoadError(err.message);
@@ -67,7 +75,7 @@ function AdminSettings({ apiBaseUrl, currentUser, showToast }) {
   };
 
   useEffect(() => {
-    if (isHubAdmin && apiBaseUrl) loadSources();
+    if (isHubAdmin && apiBaseUrl) fetchSources();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isHubAdmin, apiBaseUrl]);
 

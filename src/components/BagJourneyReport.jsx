@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import { useState } from "react";
 import { apiFetch } from "../api/apiClient";
 import Icon from "./Icon";
 import "./BagJourneyReport.css";

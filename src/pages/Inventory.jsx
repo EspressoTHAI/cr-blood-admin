@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import { apiFetch } from "../api/apiClient";
 import {
   DEFAULT_BLOOD_SOURCES,
@@ -46,7 +46,6 @@ function Inventory({
   showToast,
   onActionRefresh,
   requests,
-  onReceiveRequest,
   setExchangeBadgeCount,
 }) {
   const [activeTab, setActiveTab] = useState("quickUpdate");
@@ -69,7 +68,8 @@ function Inventory({
     B: 0,
     AB: 0,
   });
-  const [loadingQuickStock, setLoadingQuickStock] = useState(false);
+  // "กำลังโหลด" ยอดคงเหลือ = ยังไม่ได้ข้อมูลของชุด (รพ. + ผลิตภัณฑ์ + แหล่ง) ที่เลือกอยู่
+  const [quickStockLoadedKey, setQuickStockLoadedKey] = useState(null);
 
   // =================================================================
   // 🌟 [STATES] วิธีที่ 2: Scan & Add Blood Bag (รับเข้าคลังรายถุง)
@@ -105,6 +105,8 @@ function Inventory({
   // =================================================================
   const [transfusionLogs, setTransfusionLogs] = useState([]);
   const [loadingLogs, setLoadingLogs] = useState(false);
+  // โหลดประวัติการจ่ายเลือดเสร็จอย่างน้อยหนึ่งครั้งแล้วหรือยัง (ใช้แสดง "กำลังโหลด" ครั้งแรก)
+  const [logsLoaded, setLogsLoaded] = useState(false);
   const [selectedTransfusionLog, setSelectedTransfusionLog] = useState(null);
   // แก้ไข / ยกเลิกบันทึกการใช้เลือด: "edit" | "undo" | null
   const [transfusionCorrectionMode, setTransfusionCorrectionMode] = useState(null);
@@ -131,7 +133,8 @@ function Inventory({
   const [matchingExchangePost, setMatchingExchangePost] = useState(null);
   const [myExchangePosts, setMyExchangePosts] = useState([]);
   const [feedExchangePosts, setFeedExchangePosts] = useState([]);
-  const [loadingExchange, setLoadingExchange] = useState(false);
+  // โหลดอัตโนมัติเมื่อเปิดหน้า จึงเริ่มต้นเป็น "กำลังโหลด"
+  const [loadingExchange, setLoadingExchange] = useState(true);
   const [showExchangeForm, setShowExchangeForm] = useState(false);
   const [isSubmittingExchange, setIsSubmittingExchange] = useState(false);
   const [editingExchangePost, setEditingExchangePost] = useState(null);
@@ -182,11 +185,11 @@ function Inventory({
   const [sourcePickerDraft, setSourcePickerDraft] = useState([]);
   const [isSavingSourcePicker, setIsSavingSourcePicker] = useState(false);
 
-  const loadBloodSources = async () => {
-    const [catalog, hospitalResult] = await Promise.all([
+  const loadBloodSources = () =>
+    Promise.all([
       fetchBloodSourceCatalog(apiBaseUrl),
       fetchHospitalBloodSources(apiBaseUrl, currentHospitalId),
-    ]);
+    ]).then(([catalog, hospitalResult]) => {
     setBloodSourceCatalog(catalog || []);
     setHospitalSources(hospitalResult.sources);
     setSourcesInstalled(Boolean(catalog) && hospitalResult.installed);
@@ -205,12 +208,16 @@ function Inventory({
           : { ...prev, source: codes.includes("RED_CROSS") ? "RED_CROSS" : codes[0] },
       );
     }
-  };
+    });
+
+  // useEffectEvent: โหลดใหม่เฉพาะเมื่อ apiBaseUrl / รพ. เปลี่ยน (เหมือนเดิม)
+  const onLoadBloodSources = useEffectEvent(() => {
+    loadBloodSources();
+  });
 
   useEffect(() => {
     if (!apiBaseUrl || !currentHospitalId) return;
-    loadBloodSources();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    onLoadBloodSources();
   }, [apiBaseUrl, currentHospitalId]);
 
   const sourceLabel = (code) => getBloodSourceLabel(code, bloodSourceCatalog);
@@ -260,29 +267,34 @@ function Inventory({
   // โหมดของวิธีที่ 2: "manual" = ถุงจากแหล่งอื่น (กรอกเอง) / "hub" = ถุงจากใบจ่าย รพ.ศูนย์
   const [scanMode, setScanMode] = useState("manual");
 
-  const loadHubInTransitBags = async () => {
-    if (isHubUser || !apiBaseUrl) return;
-    try {
-      const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/requests/receive-pending`);
-      if (!res.ok) return;
-      const rows = await res.json().catch(() => []);
-      const map = {};
-      (Array.isArray(rows) ? rows : []).forEach((row) => {
-        (row.units || []).forEach((unit) => {
-          const bag = String(unit.bagNumber || unit.BagNumber || "").trim().toUpperCase();
-          if (bag) map[bag] = row.requestId;
+  const loadHubInTransitBags = () => {
+    if (isHubUser || !apiBaseUrl) return Promise.resolve();
+    return apiFetch(`${apiBaseUrl}/api/BloodBank/requests/receive-pending`)
+      .then((res) => (res.ok ? res.json().catch(() => []) : null))
+      .then((rows) => {
+        if (rows === null) return;
+        const map = {};
+        (Array.isArray(rows) ? rows : []).forEach((row) => {
+          (row.units || []).forEach((unit) => {
+            const bag = String(unit.bagNumber || unit.BagNumber || "").trim().toUpperCase();
+            if (bag) map[bag] = row.requestId;
+          });
         });
+        setHubInTransitBags(map);
+        setHubReceiveCount(Array.isArray(rows) ? rows.length : 0);
+      })
+      .catch((err) => {
+        console.error("load receive-pending error:", err);
       });
-      setHubInTransitBags(map);
-      setHubReceiveCount(Array.isArray(rows) ? rows.length : 0);
-    } catch (err) {
-      console.error("load receive-pending error:", err);
-    }
   };
 
+  // useEffectEvent: โหลดเมื่อเปิดแท็บสแกนรับถุง (เหมือนเดิม)
+  const onLoadHubInTransitBags = useEffectEvent(() => {
+    loadHubInTransitBags();
+  });
+
   useEffect(() => {
-    if (activeTab === "scanBag") loadHubInTransitBags();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (activeTab === "scanBag") onLoadHubInTransitBags();
   }, [activeTab, apiBaseUrl, isHubUser]);
 
   const openSourcePicker = () => {
@@ -410,15 +422,24 @@ function Inventory({
     }
   };
 
+  // กดโหลด / หลังบันทึก: แสดงกำลังโหลดแล้วดึงข้อมูล
   const fetchTransfusionLogs = () => {
     setLoadingLogs(true);
+    loadTransfusionLogs();
+  };
+
+  // ดึงข้อมูล (setState ใน callback เท่านั้น) — ใช้ตรงจาก effect เมื่อรายการคำขอเปลี่ยน
+  const loadTransfusionLogs = () => {
     apiFetch(
       `${apiBaseUrl}/api/BloodBank/inventory/transfusion-logs?hospitalId=${currentHospitalId}`,
     )
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => setTransfusionLogs(Array.isArray(data) ? data : []))
       .catch((err) => console.error("Error fetching transfusion logs:", err))
-      .finally(() => setLoadingLogs(false));
+      .finally(() => {
+        setLoadingLogs(false);
+        setLogsLoaded(true);
+      });
   };
 
   const openTransfusionDetail = async (log) => {
@@ -443,16 +464,23 @@ function Inventory({
     }
   };
 
+  // กดโหลด / หลังทำรายการ: แสดงกำลังโหลดแล้วดึงข้อมูล
   const fetchExchangeData = () => {
     if (!currentHospitalId) return;
     setLoadingExchange(true);
+    loadExchangeData();
+  };
+
+  // ดึงข้อมูล (setState ใน callback เท่านั้น) — ใช้ตรงจาก effect เมื่อรายการคำขอเปลี่ยน
+  const loadExchangeData = () => {
+    if (!currentHospitalId) return;
 
     const safeFetchJson = async (url) => {
       try {
         const res = await apiFetch(url);
         if (!res.ok) return [];
         return await res.json();
-      } catch (err) {
+      } catch {
         return [];
       }
     };
@@ -531,13 +559,23 @@ function Inventory({
     };
   };
 
+  const quickStockKey = `${apiBaseUrl}|${currentHospitalId}|${quickStockForm.productType}|${quickStockForm.source}`;
+  const loadingQuickStock =
+    activeTab === "quickUpdate" &&
+    Boolean(apiBaseUrl && currentHospitalId) &&
+    quickStockLoadedKey !== quickStockKey;
+
+  // useEffectEvent: อ่านค่าจากฟอร์มล่าสุด โดยไม่ทำให้ effect รันเพิ่ม
+  const readQuickStock = useEffectEvent((summaries) =>
+    readQuickStockFromSummary(summaries),
+  );
+
   useEffect(() => {
     if (activeTab !== "quickUpdate" || !apiBaseUrl || !currentHospitalId) {
       return;
     }
 
     let cancelled = false;
-    setLoadingQuickStock(true);
 
     apiFetch(`${apiBaseUrl}/api/BloodBank/stock/summary`)
       .then(async (res) => {
@@ -548,7 +586,7 @@ function Inventory({
       })
       .then((summaries) => {
         if (!cancelled) {
-          setCurrentQuickStock(readQuickStockFromSummary(summaries));
+          setCurrentQuickStock(readQuickStock(summaries));
         }
       })
       .catch((err) => {
@@ -558,7 +596,7 @@ function Inventory({
         }
       })
       .finally(() => {
-        if (!cancelled) setLoadingQuickStock(false);
+        if (!cancelled) setQuickStockLoadedKey(quickStockKey);
       });
 
     return () => {
@@ -570,14 +608,21 @@ function Inventory({
     currentHospitalId,
     quickStockForm.productType,
     quickStockForm.source,
+    quickStockKey,
   ]);
 
-  useEffect(() => {
+  // useEffectEvent: โหลดใหม่เมื่อรายการคำขอ (polling) หรือแท็บเปลี่ยน (เหมือนเดิม)
+  // เป็นการรีเฟรชเบื้องหลัง: ไม่สลับเป็นข้อความ "กำลังโหลด" ทุก 5 วินาที (แสดงเฉพาะครั้งแรก)
+  const onBackgroundRefresh = useEffectEvent((tab) => {
     fetchAllBloodUnits();
-    fetchExchangeData();
-    if (activeTab === "deduct") {
-      fetchTransfusionLogs();
+    loadExchangeData();
+    if (tab === "deduct") {
+      loadTransfusionLogs();
     }
+  });
+
+  useEffect(() => {
+    onBackgroundRefresh(activeTab);
   }, [requests, activeTab]);
 
   // 1. บันทึกแบบ Quick Update: จำนวนที่กรอกคือจำนวนที่จะเพิ่มจากยอดเดิม
@@ -2448,7 +2493,7 @@ function Inventory({
                 <><Icon name="lightbulb" size={15} /> คลิกที่รายการเพื่อดูรายละเอียดผู้ป่วยและการใช้เลือด</>
               </div>
 
-              {loadingLogs ? (
+              {loadingLogs || !logsLoaded ? (
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   กำลังโหลดประวัติ...
                 </div>

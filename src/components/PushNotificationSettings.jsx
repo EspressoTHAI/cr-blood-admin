@@ -108,6 +108,21 @@ function PushNotificationSettings({ showToast }) {
   const appleInstallRequired = appleMobile && !isInstalledWebApp();
   const canSubscribe = supported && !appleInstallRequired;
 
+  // อ่านสถานะ subscription จากเบราว์เซอร์ (setState หลัง await เท่านั้น)
+  const syncSubscriptionState = useCallback(() => {
+    if (!supported) return Promise.resolve();
+
+    return Promise.resolve()
+      .then(() => getServiceWorkerRegistration())
+      .then((registration) => registration.pushManager.getSubscription())
+      .then((subscription) => {
+        setEnabled(Boolean(subscription) && Notification.permission === "granted");
+      })
+      .catch(() => {
+        setEnabled(false);
+      });
+  }, [supported]);
+
   const refreshSubscriptionState = useCallback(async () => {
     if (!supported) {
       setEnabled(false);
@@ -116,19 +131,13 @@ function PushNotificationSettings({ showToast }) {
     }
 
     setPermission(Notification.permission);
+    await syncSubscriptionState();
+  }, [supported, syncSubscriptionState]);
 
-    try {
-      const registration = await getServiceWorkerRegistration();
-      const subscription = await registration.pushManager.getSubscription();
-      setEnabled(Boolean(subscription) && Notification.permission === "granted");
-    } catch {
-      setEnabled(false);
-    }
-  }, [supported]);
-
+  // ตอนเปิดหน้า: permission ได้จากค่าเริ่มต้นของ state แล้ว เหลือแค่อ่าน subscription
   useEffect(() => {
-    refreshSubscriptionState();
-  }, [refreshSubscriptionState]);
+    syncSubscriptionState();
+  }, [syncSubscriptionState]);
 
   const subscribeToPush = async () => {
     if (appleInstallRequired) {

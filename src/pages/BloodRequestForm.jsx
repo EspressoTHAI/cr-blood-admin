@@ -1,6 +1,6 @@
 import { apiFetch } from "../api/apiClient";
 import Icon from "../components/Icon";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useEffectEvent } from "react";
 
 // ข้อความมาตรฐานเมื่อปฏิเสธประวัติแพ้เลือด (ตรงกับข้อมูลที่บันทึกอยู่เดิม)
 const ALLERGY_DENY_TEXT = "ปฏิเสธการแพ้เลือด";
@@ -153,8 +153,13 @@ function BloodRequestForm({ user, apiBaseUrl, showToast, onFormSuccess }) {
       });
   };
 
-  useEffect(() => {
+  // useEffectEvent: โหลดใหม่เฉพาะเมื่อ apiBaseUrl เปลี่ยน (เหมือนเดิม) แต่ใช้ฟังก์ชันตัวล่าสุด
+  const onLoadBloodProducts = useEffectEvent(() => {
     loadBloodProducts();
+  });
+
+  useEffect(() => {
+    onLoadBloodProducts();
   }, [apiBaseUrl]);
 
   // --- ตรวจข้อมูลผู้ใช้ก่อนส่งใบคำขอ (ต้องมีโรงพยาบาลต้นสังกัดและเลขบัตรประจำตัวประชาชน) ---

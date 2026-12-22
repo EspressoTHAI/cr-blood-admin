@@ -1,8 +1,13 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useEffectEvent } from 'react';
 
 function PendingRequestQueue({ apiBaseUrl, showToast, refreshTrigger }) {
   const [pendingRequests, setPendingRequests] = useState([]);
   const [loading, setLoading] = useState(true);
+
+  // useEffectEvent: ใช้ showToast ตัวล่าสุดโดยไม่ทำให้โหลดซ้ำเมื่อ showToast ถูกสร้างใหม่
+  const onLoadError = useEffectEvent((err) => {
+    showToast(`❌ ไม่สามารถโหลดคิวคำขอได้: ${err.message}`);
+  });
 
   useEffect(() => {
     fetch(`${apiBaseUrl}/api/bloodbank/requests/pending`)
@@ -12,7 +17,7 @@ function PendingRequestQueue({ apiBaseUrl, showToast, refreshTrigger }) {
         setLoading(false);
       })
       .catch(err => {
-        showToast(`❌ ไม่สามารถโหลดคิวคำขอได้: ${err.message}`);
+        onLoadError(err);
         setLoading(false);
       });
   }, [apiBaseUrl, refreshTrigger]);

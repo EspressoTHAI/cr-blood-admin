@@ -768,7 +768,7 @@ function Dashboard({
           : [];
         // Guard against repeated rows returned by legacy API/data.
         const seenNotificationIds = new Set();
-        const list = rawList.filter((item, index) => {
+        const list = rawList.filter((item) => {
           const id = item?.id ?? item?.Id;
           if (id == null) return true;
           const key = String(id);
@@ -777,7 +777,7 @@ function Dashboard({
           return true;
         });
         const unread = list.filter(
-          (item) => !Boolean(item?.isRead ?? item?.IsRead),
+          (item) => !(item?.isRead ?? item?.IsRead),
         ).length;
 
         setNotifications(list);
@@ -805,7 +805,7 @@ function Dashboard({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [apiBaseUrl, myHospitalId, soundEnabled, forceUpdateTick]);
+  }, [apiBaseUrl, myHospitalId, uId, soundEnabled, forceUpdateTick]);
 
   const [isMessageCenterModalOpen, setIsMessageCenterModalOpen] =
     useState(false);
@@ -863,23 +863,35 @@ function Dashboard({
     .map((h) => h.hospitalId || h.HospitalId || h.id)
     .join(",");
 
-  useEffect(() => {
-    if (!rawPreferences || !hospitalIdsKey || allProducts?.length === 0)
-      return;
+  // ตั้งค่าผลิตภัณฑ์ที่แสดงจากค่าที่บันทึกไว้ เมื่อ rawPreferences / allProducts / รายการ รพ. เปลี่ยน
+  // ทำระหว่าง render (แทน setState ใน useEffect) — ผลเหมือนเดิม
+  const [prevVisibleProductsSource, setPrevVisibleProductsSource] = useState({
+    rawPreferences: null,
+    allProducts: null,
+    hospitalIdsKey: "",
+  });
+  if (
+    prevVisibleProductsSource.rawPreferences !== rawPreferences ||
+    prevVisibleProductsSource.allProducts !== allProducts ||
+    prevVisibleProductsSource.hospitalIdsKey !== hospitalIdsKey
+  ) {
+    setPrevVisibleProductsSource({ rawPreferences, allProducts, hospitalIdsKey });
 
-    const hiddenProdsMapping = rawPreferences.hiddenProductNames || {};
-    const initialVisibleProducts = {};
+    if (rawPreferences && hospitalIdsKey && allProducts?.length !== 0) {
+      const hiddenProdsMapping = rawPreferences.hiddenProductNames || {};
+      const initialVisibleProducts = {};
 
-    hospitalIdsKey.split(",").forEach((hId) => {
-      initialVisibleProducts[hId] = {};
-      const currentHiddenList = hiddenProdsMapping[hId] || [];
-      allProducts.forEach((p) => {
-        initialVisibleProducts[hId][p] = !currentHiddenList.includes(p);
+      hospitalIdsKey.split(",").forEach((hId) => {
+        initialVisibleProducts[hId] = {};
+        const currentHiddenList = hiddenProdsMapping[hId] || [];
+        allProducts.forEach((p) => {
+          initialVisibleProducts[hId][p] = !currentHiddenList.includes(p);
+        });
       });
-    });
 
-    setVisibleProducts(initialVisibleProducts);
-  }, [rawPreferences, allProducts, hospitalIdsKey]);
+      setVisibleProducts(initialVisibleProducts);
+    }
+  }
 
   useEffect(() => {
     if (!apiBaseUrl) return;
@@ -914,7 +926,7 @@ function Dashboard({
           .then((data) => setHistoryLogistics(Array.isArray(data) ? data : []))
           .catch(() => setHistoryLogistics([]));
       });
-  }, [apiBaseUrl, forceUpdateTick]);
+  }, [apiBaseUrl, forceUpdateTick, myHospitalId, user?.role]);
 
   useEffect(() => {
     if (isApproveModalOpen && bagInputRef.current) bagInputRef.current.focus();
@@ -1109,38 +1121,6 @@ function Dashboard({
       clearInterval(intervalId);
     };
   }, [apiBaseUrl, myHospitalId, forceUpdateTick]);
-
-  const handleApproveWithPayload = (requestId, payloadData, isV2 = false) => {
-    const endpoint = isV2
-      ? `${apiBaseUrl}/api/BloodBank/requests/approve-v2/${requestId}`
-      : `${apiBaseUrl}/api/BloodBank/requests/approve/${requestId}`;
-
-    const method = isV2 ? "PUT" : "POST";
-
-    apiFetch(endpoint, {
-      method: method,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payloadData),
-    })
-      .then((res) => {
-        if (!res.ok) {
-          return res.text().then((t) => {
-            throw new Error(t);
-          });
-        }
-        return res.json();
-      })
-      .then((data) => {
-        showToast(data.message || "✅ อนุมัติจัดส่งถุงเลือดเข้าระบบสำเร็จ!");
-        if (soundEnabled) playNotificationSound("approved");
-        setForceUpdateTick((p) => p + 1);
-        if (typeof onRefreshHospitals === "function") onRefreshHospitals();
-      })
-      .catch((err) => {
-        console.error("เกิดข้อผิดพลาดในการอนุมัติ:", err);
-        showToast(err.message || "❌ เกิดข้อผิดพลาดในการจ่ายเลือด");
-      });
-  };
 
   // HUB_ADMIN คืนสต๊อกเฉพาะใบที่ Approved และเลย Pickup Deadline
   const handleCancelExpiredRequest = async (request) => {
@@ -1736,8 +1716,6 @@ th { background:#f3f4f6; }
     })
     .sort((a, b) => {
       // คำขอใหม่ที่ยังรอดำเนินการต้องอยู่บนสุด ไม่ว่าผู้ใช้เลือก sort แบบใด
-      const statusA = String(a.status || a.Status || "").toLowerCase();
-      const statusB = String(b.status || b.Status || "").toLowerCase();
       const isNewA = isNewRequest(a);
       const isNewB = isNewRequest(b);
       if (isNewA !== isNewB) return isNewA ? -1 : 1;
@@ -5574,8 +5552,6 @@ th { background:#f3f4f6; }
               </thead>
               <tbody>
                 {paginatedTrackingItems.map((item, idx) => {
-                  const st = (item.status || item.Status || "").toLowerCase();
-
                   const approvedQty = Number(
                     item.approvedQuantity || item.ApprovedQuantity || 0,
                   );
@@ -6949,7 +6925,6 @@ th { background:#f3f4f6; }
                         onChange={(e) => setCurrentBagInput(e.target.value)}
                         style={{
                           width: "100%",
-                          padding: "8px",
                           borderRadius: "10px",
                           border: "2px solid #cbd5e1",
                           textAlign: "center",

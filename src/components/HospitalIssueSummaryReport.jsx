@@ -240,7 +240,7 @@ export default function HospitalIssueSummaryReport({ apiBaseUrl, currentUser, ho
       // localStorage อาจใช้ไม่ได้ (private mode / ถูกบล็อก) — ข้ามไปโดยไม่กระทบการพิมพ์
     }
   }, [memo]);
-  const items = report?.items || [];
+  const items = useMemo(() => report?.items || [], [report]);
   const receivedItems = useMemo(() => items.filter((item) => item.groupFlag === "received"), [items]);
   const sentItems = useMemo(() => items.filter((item) => item.groupFlag === "sent-not-received"), [items]);
   const detailIds = items.map((item) => item.bloodUnitId);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { apiFetch } from "../api/apiClient";
 import "./ReceiveShipmentPanel.css";
 
@@ -36,7 +36,11 @@ export default function ReceiveShipmentPanel({
   onInitialBagHandled,
 }) {
   const [pending, setPending] = useState([]);
-  const [loading, setLoading] = useState(false);
+  // manualLoading = กดรีเฟรช/หลังยืนยันรับ, settledKey = ชุด (apiBaseUrl + refreshKey) ที่โหลดอัตโนมัติเสร็จแล้ว
+  const [manualLoading, setLoading] = useState(false);
+  const loadKey = `${apiBaseUrl || ""}|${refreshKey ?? ""}`;
+  const [settledKey, setSettledKey] = useState(null);
+  const loading = manualLoading || (Boolean(apiBaseUrl) && settledKey !== loadKey);
   const [selectedId, setSelectedId] = useState(null);
   const [checked, setChecked] = useState(() => new Set());
   const [expiry, setExpiry] = useState({});
@@ -68,6 +72,16 @@ export default function ReceiveShipmentPanel({
     if (!apiBaseUrl) return [];
     setLoading(true);
     try {
+      return await fetchPending();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // ดึงรายการ (setState หลัง await เท่านั้น) — ใช้ตรงจาก effect เมื่อ apiBaseUrl / refreshKey เปลี่ยน
+  const fetchPending = async () => {
+    if (!apiBaseUrl) return [];
+    try {
       const res = await apiFetch(`${apiBaseUrl}/api/BloodBank/requests/receive-pending`);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.message || "ไม่สามารถโหลดรายการรอตรวจรับได้");
@@ -82,24 +96,46 @@ export default function ReceiveShipmentPanel({
     } catch (err) {
       toast(`❌ ${err.message}`);
       return [];
-    } finally {
-      setLoading(false);
     }
   };
 
+  // useEffectEvent: โหลดใหม่เฉพาะเมื่อ apiBaseUrl / refreshKey เปลี่ยน (เหมือนเดิม)
+  const onAutoLoad = useEffectEvent((key, isActive) => {
+    fetchPending().finally(() => {
+      if (isActive()) setSettledKey(key);
+    });
+  });
+
   useEffect(() => {
-    loadPending();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apiBaseUrl, refreshKey]);
+    if (!apiBaseUrl) return;
+    let active = true;
+    onAutoLoad(loadKey, () => active);
+    return () => {
+      active = false;
+    };
+  }, [apiBaseUrl, loadKey]);
 
   // เปิดจากหน้า Inventory พร้อมเลขถุงที่สแกน: เลือกใบจ่ายที่มีถุงนั้นและติ๊กให้
+  // เลือกใบจ่ายระหว่าง render เมื่อเลขถุงหรือรายการเปลี่ยน (แทน setState ใน useEffect)
+  const [prevInitialBag, setPrevInitialBag] = useState({ value: initialBagNumber, pending });
+  if (prevInitialBag.value !== initialBagNumber || prevInitialBag.pending !== pending) {
+    setPrevInitialBag({ value: initialBagNumber, pending });
+    const bag = normBag(initialBagNumber);
+    if (bag && pending.length > 0) {
+      const owner = pending.find((item) => (item.units || []).some((unit) => unitBag(unit) === bag));
+      if (owner) openRequest(owner, bag);
+    }
+  }
+
+  // แจ้งหน้า Inventory ว่าจัดการเลขถุงที่ส่งมาแล้ว (เรียก callback ของ parent ต้องอยู่ใน effect)
+  const onInitialBagDone = useEffectEvent(() => {
+    if (typeof onInitialBagHandled === "function") onInitialBagHandled();
+  });
+
   useEffect(() => {
     const bag = normBag(initialBagNumber);
     if (!bag || pending.length === 0) return;
-    const owner = pending.find((item) => (item.units || []).some((unit) => unitBag(unit) === bag));
-    if (owner) openRequest(owner, bag);
-    if (typeof onInitialBagHandled === "function") onInitialBagHandled();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    onInitialBagDone();
   }, [initialBagNumber, pending]);
 
   useEffect(() => {

@@ -5,7 +5,7 @@ import RefillAppointmentSlip from "../components/RefillAppointmentSlip";
 import RefillSlipSizeModal from "../components/RefillSlipSizeModal";
 import { loadSlipSize, resolveSlipPage, saveSlipSize } from "../components/refillSlipSize";
 import { REFILL_CARDS, formatPhone, formatThaiDate, isMyRefillTask, matchesRefillCard } from "../components/refillStage";
-import React, { useState, useEffect } from "react";
+import { useState, useEffect, useEffectEvent } from "react";
 import * as XLSX from "xlsx";
 import Icon from "../components/Icon";
 import {
@@ -181,12 +181,17 @@ function PatientRefillView({ user, hospitals, apiBaseUrl, showToast }) {
       .catch((err) => console.error("Error loading summary:", err));
   };
 
-  useEffect(() => {
+  // useEffectEvent: โหลดใหม่เฉพาะเมื่อ apiBaseUrl / รพ. / สิทธิ์เปลี่ยน (เหมือนเดิม) แต่ใช้ฟังก์ชันตัวล่าสุด
+  const onLoadRefillData = useEffectEvent(() => {
     loadInboxData();
     if (isHubAdmin) {
       loadOutboxData();
       loadHubSummary();
     }
+  });
+
+  useEffect(() => {
+    onLoadRefillData();
   }, [apiBaseUrl, myHospitalId, isHubAdmin]);
 
   // 🎯 ชนิดผลิตภัณฑ์จากทะเบียน bloodproducts (ถ้าโหลดไม่สำเร็จใช้ PRC / FFP / PC / CRYO)

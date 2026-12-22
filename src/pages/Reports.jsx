@@ -1,4 +1,6 @@
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
+
+const NO_REPORT_HOSPITALS = [];
 import { apiFetch } from "../api/apiClient";
 import Icon from "../components/Icon";
 import ProvincialOverviewReport from "../components/ProvincialOverviewReport";
@@ -15,18 +17,18 @@ import BloodSourceReport from "../components/BloodSourceReport";
 import ReorderReport from "../components/ReorderReport";
 import EditHistoryReport from "../components/EditHistoryReport";
 
-function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
+function Reports({ apiBaseUrl, currentUser, showToast }) {
   const [activeReport, setActiveReport] = useState("overview");
-  const [reportHospitals, setReportHospitals] = useState([]);
+  const [fetchedReportHospitals, setReportHospitals] = useState([]);
+  const isHubAdmin =
+    String(currentUser?.role || currentUser?.Role || "").toUpperCase() === "HUB_ADMIN";
+  // ผู้ใช้ที่ไม่ใช่ HUB_ADMIN ไม่ใช้รายชื่อ รพ. ในตัวกรองรายงาน (คำนวณจาก role แทนการ setState ใน effect)
+  const reportHospitals = isHubAdmin ? fetchedReportHospitals : NO_REPORT_HOSPITALS;
 
   // Use the hospital directory endpoint for report filters. The App-level `hospitals`
   // prop is populated from stock/summary and is not guaranteed to be a hospital directory.
   useEffect(() => {
-    const role = String(currentUser?.role || currentUser?.Role || "").toUpperCase();
-    if (role !== "HUB_ADMIN") {
-      setReportHospitals([]);
-      return;
-    }
+    if (!isHubAdmin) return;
 
     let cancelled = false;
     apiFetch(`${apiBaseUrl}/api/BloodBank/hospitals`)
@@ -51,7 +53,7 @@ function Reports({ apiBaseUrl, authToken, currentUser, hospitals, showToast }) {
       });
 
     return () => { cancelled = true; };
-  }, [apiBaseUrl, currentUser]);
+  }, [apiBaseUrl, isHubAdmin]);
 
   const reports = [
     {

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 import axios from 'axios'; // หรือใช้ fetch ตามที่คุณถนัด
 import Icon from "../components/Icon";
 

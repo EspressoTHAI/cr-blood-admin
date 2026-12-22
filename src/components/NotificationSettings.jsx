@@ -1,17 +1,20 @@
-import React, { useState, useEffect } from 'react';
+import { useState } from 'react';
 
 function NotificationSettings({ user, apiBaseUrl, showToast }) {
-    const [token, setToken] = useState("");
-    const [isAlertOn, setIsAlertOn] = useState(true);
+    const [token, setToken] = useState(() => (user ? (user.oneplatformToken || user.oneplatform_token || "") : ""));
+    const [isAlertOn, setIsAlertOn] = useState(() => (user ? (user.isReceiveAlert ?? user.is_receive_alert ?? true) : true));
     const [isLoading, setIsLoading] = useState(false);
 
     // ดึงค่าเริ่มต้นจาก Context หรือ Props ของ user (ถ้าระบบมีเก็บไว้ใน State แล้ว)
-    useEffect(() => {
+    // เมื่อ user เปลี่ยน ปรับค่าระหว่าง render (แทน setState ใน useEffect)
+    const [prevUser, setPrevUser] = useState(user);
+    if (user !== prevUser) {
+        setPrevUser(user);
         if (user) {
             setToken(user.oneplatformToken || user.oneplatform_token || "");
             setIsAlertOn(user.isReceiveAlert ?? user.is_receive_alert ?? true);
         }
-    }, [user]);
+    }
 
     const handleSave = async () => {
         setIsLoading(true);

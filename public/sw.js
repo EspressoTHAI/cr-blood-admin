@@ -2,7 +2,7 @@
  * Intentionally does not cache API responses or patient/blood-bank data.
  * Handles Web Push payloads and returns the user to the CRHRBU window.
  */
-self.addEventListener("install", (event) => {
+self.addEventListener("install", () => {
   self.skipWaiting();
 });
 
@@ -72,7 +72,7 @@ self.addEventListener("notificationclick", (event) => {
       });
 
       for (const client of windows) {
-        let isCrhrbuWindow = false;
+        let isCrhrbuWindow;
         try {
           const clientUrl = new URL(client.url);
           isCrhrbuWindow =

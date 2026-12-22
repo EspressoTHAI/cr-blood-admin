@@ -1,0 +1,260 @@
+/* PIN 6 หลัก — scope ด้วย .crhrbu-pinpad / .crhrbu-step2-* / .crhrbu-pin-settings เท่านั้น */
+.crhrbu-pinpad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  margin: 6px 0 14px;
+}
+
+.crhrbu-pinpad-dots {
+  display: flex;
+  gap: 12px;
+  cursor: text;
+  padding: 6px 0;
+}
+
+.crhrbu-pinpad-dot {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  border: 2px solid #94a3b8;
+  background: transparent;
+  transition: background 0.15s, border-color 0.15s;
+}
+
+.crhrbu-pinpad-dot.is-filled {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.crhrbu-pinpad-hidden-input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.crhrbu-pinpad-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 64px);
+  gap: 10px;
+}
+
+.crhrbu-pinpad-key {
+  height: 52px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 20px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.crhrbu-pinpad-key.is-action {
+  font-size: 14px;
+  color: #475569;
+  background: #f1f5f9;
+}
+
+.crhrbu-pinpad-key:hover:not(:disabled) {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.crhrbu-pinpad-key:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ปุ่มเลือกวิธีขั้นที่ 2 ในหน้าเข้าสู่ระบบ */
+.crhrbu-step2-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 14px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #f1f5f9;
+}
+
+.crhrbu-step2-tab {
+  flex: 1;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #475569;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.crhrbu-step2-tab.is-active {
+  background: #ffffff;
+  color: #b91c1c;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.crhrbu-step2-note {
+  margin-top: 10px;
+  font-size: 12px;
+  text-align: center;
+  color: #64748b;
+}
+
+.crhrbu-step2-link {
+  border: none;
+  background: none;
+  color: #475569;
+  text-decoration: underline;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+/* เมนูตั้ง PIN (แถบด้านบน) */
+.crhrbu-pin-settings-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.45);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 3000;
+  padding: 16px;
+}
+
+.crhrbu-pin-settings-card {
+  width: 100%;
+  max-width: 380px;
+  background: #ffffff;
+  border-radius: 14px;
+  padding: 20px;
+  box-shadow: 0 20px 40px rgba(15, 23, 42, 0.25);
+  color: #0f172a;
+}
+
+.crhrbu-pin-settings-card h3 {
+  margin: 0 0 6px;
+  font-size: 17px;
+}
+
+.crhrbu-pin-settings-card p {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.6;
+}
+
+.crhrbu-pin-settings-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.crhrbu-pin-settings-field input {
+  padding: 9px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.crhrbu-pin-settings-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 14px;
+  flex-wrap: wrap;
+}
+
+.crhrbu-pin-settings-actions button {
+  flex: 1;
+  padding: 10px;
+  border-radius: 8px;
+  border: none;
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+}
+
+.crhrbu-pin-settings-primary {
+  background: #b91c1c;
+  color: #ffffff;
+}
+
+.crhrbu-pin-settings-secondary {
+  background: #e2e8f0;
+  color: #0f172a;
+}
+
+.crhrbu-pin-settings-danger {
+  background: #fff1f2;
+  color: #be123c;
+  border: 1px solid #fecdd3 !important;
+}
+
+.crhrbu-pin-settings-actions button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.crhrbu-pin-settings-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* ขั้นที่ 1: ปุ่ม QR ThaiD (หน้าล็อกอิน) */
+.crhrbu-step1-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 14px 0 10px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.crhrbu-step1-divider::before,
+.crhrbu-step1-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: #e2e8f0;
+}
+
+.crhrbu-thaid-btn {
+  width: 100%;
+  height: 48px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #1e3a8a;
+  background: #ffffff;
+  border: 1.5px solid #1e3a8a;
+  border-radius: 12px;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.crhrbu-thaid-btn:hover:not(:disabled) {
+  background: #eff6ff;
+}
+
+.crhrbu-thaid-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.crhrbu-thaid-note {
+  margin-top: 6px;
+  font-size: 11.5px;
+  text-align: center;
+  color: #64748b;
+}

@@ -1,5 +1,5 @@
 import { apiFetch } from "../api/apiClient";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import Icon from "../components/Icon";
 
 function UserManagement({
@@ -16,6 +16,12 @@ function UserManagement({
   const isHubAdmin =
     currentUser?.role?.toUpperCase() === "HUB_ADMIN" ||
     currentUser?.Role?.toUpperCase() === "HUB_ADMIN";
+
+  // NODE_ADMIN: ล้าง PIN ได้เฉพาะผู้ใช้ใน รพ.ตัวเอง (รายชื่อจาก API ถูกกรองตาม รพ. อยู่แล้ว)
+  const isNodeAdmin =
+    currentUser?.role?.toUpperCase() === "NODE_ADMIN" ||
+    currentUser?.Role?.toUpperCase() === "NODE_ADMIN";
+  const showManageColumn = isHubAdmin || isNodeAdmin;
 
   // 🎯 States สำหรับจัดการผู้ใช้งาน (Users)
   const [users, setUsers] = useState([]);
@@ -53,19 +59,19 @@ function UserManagement({
   // ==========================================
   // 🚀 ฟังก์ชันดึงข้อมูลบัญชีรายชื่อทั้งหมด
   // ==========================================
-  const fetchUsers = () => {
+  const fetchUsers = useCallback(() => {
     apiFetch(`${apiBaseUrl}/api/bloodbank/users`)
       .then((res) => res.json())
       .then((data) => setUsers(data))
       .catch((err) => console.error("Error fetching users:", err));
-  };
+  }, [apiBaseUrl]);
 
-  const fetchPendingUsers = () => {
+  const fetchPendingUsers = useCallback(() => {
     apiFetch(`${apiBaseUrl}/api/user/pending`)
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => setPendingUsers(Array.isArray(data) ? data : []))
       .catch((err) => console.error("Error fetching pending users:", err));
-  };
+  }, [apiBaseUrl]);
 
   const approvePendingUser = (user, role) => {
     const hospitalId = window.prompt(
@@ -108,7 +114,7 @@ function UserManagement({
   useEffect(() => {
     fetchUsers();
     fetchPendingUsers();
-  }, []);
+  }, [fetchUsers, fetchPendingUsers]);
 
   // ==========================================
   // 🚀 ฟังก์ชันบันทึกข้อมูล (Submit Handlers)
@@ -254,6 +260,27 @@ function UserManagement({
         })
         .catch((err) => showToast(`❌ ล้มเหลว: ${err.message}`));
     }
+  };
+
+  // ล้าง PIN + ปลดล็อกการเข้าสู่ระบบ (ผู้ใช้ลืม PIN หรือถูกล็อกจากใส่รหัสผิด)
+  const handleResetPin = (userId, username) => {
+    if (
+      !window.confirm(
+        `ล้าง PIN และปลดล็อกการเข้าสู่ระบบของ "${username}"?\nผู้ใช้จะต้องเข้าสู่ระบบขั้นที่ 2 ด้วย Username + Password จนกว่าจะตั้ง PIN ใหม่`,
+      )
+    ) {
+      return;
+    }
+
+    apiFetch(`${apiBaseUrl}/api/auth/pin/users/${userId}`, { method: "DELETE" })
+      .then(async (res) => {
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.message || "ล้าง PIN ไม่สำเร็จ");
+        }
+        showToast(data.message || `ล้าง PIN ของ ${username} แล้ว`);
+      })
+      .catch((err) => showToast(`❌ ล้มเหลว: ${err.message}`));
   };
 
   // ฟังก์ชันเพิ่มโรงพยาบาลใหม่
@@ -1131,7 +1158,7 @@ function UserManagement({
                     <th style={{ padding: "12px" }}>สังกัดโรงพยาบาล</th>
                     {/* 🌟 เพิ่มคอลัมน์แสดงข้อมูลสถานะการผูก Token เบื้องต้น */}
                     <th style={{ padding: "12px" }}>Oneplatform Token</th>
-                    {isHubAdmin && (
+                    {showManageColumn && (
                       <th style={{ padding: "12px", textAlign: "center" }}>
                         การจัดการ
                       </th>
@@ -1247,8 +1274,8 @@ function UserManagement({
                           )}
                         </td>
 
-                        {/* คอลัมน์ปุ่มจัดการ แก้ไข / ลบ สำหรับแอดมินคลังกลาง */}
-                        {isHubAdmin && (
+                        {/* คอลัมน์ปุ่มจัดการ: HUB_ADMIN แก้ไข / ลบ / ล้าง PIN, NODE_ADMIN ล้าง PIN เท่านั้น */}
+                        {showManageColumn && (
                           <td style={{ padding: "12px", textAlign: "center" }}>
                             <div
                               style={{
@@ -1257,6 +1284,8 @@ function UserManagement({
                                 justifyContent: "center",
                               }}
                             >
+                              {isHubAdmin && (
+                              <>
                               <button
                                 onClick={() => handleEditClick(u)}
                                 style={{
@@ -1307,6 +1336,35 @@ function UserManagement({
                                 />
                                 ลบ
                               </button>
+                              </>
+                              )}
+                              <button
+                                onClick={() =>
+                                  handleResetPin(u.id, u.username)
+                                }
+                                title="ล้าง PIN และปลดล็อกการเข้าสู่ระบบ"
+                                style={{
+                                  padding: "4px 8px",
+                                  background: "#475569",
+                                  color: "#fff",
+                                  border: "none",
+                                  borderRadius: "4px",
+                                  fontSize: "11px",
+                                  cursor: "pointer",
+                                  fontWeight: "bold",
+                                }}
+                              >
+                                <Icon
+                                  name="key"
+                                  size={14}
+                                  style={{
+                                    display: "inline-block",
+                                    verticalAlign: "middle",
+                                    marginRight: "4px",
+                                  }}
+                                />
+                                ล้าง PIN
+                              </button>
                             </div>
                           </td>
                         )}
@@ -1316,7 +1374,7 @@ function UserManagement({
                   {filteredUsers.length === 0 && (
                     <tr>
                       <td
-                        colSpan={isHubAdmin ? "6" : "5"}
+                        colSpan={showManageColumn ? "6" : "5"}
                         style={{ textAlign: "center", padding: "20px" }}
                       >
                         {users.length === 0

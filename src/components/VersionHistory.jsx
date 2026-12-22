@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { CHANGELOG, APP_VERSION } from "../data/changelog";
 
 const TYPE_META = {

@@ -15,7 +15,7 @@
  * =========================================================
  */
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useEffectEvent } from "react";
 import "./App.css";
 
 import Login from "./pages/Login";
@@ -31,6 +31,7 @@ import VersionHistory from "./components/VersionHistory";
 import { APP_VERSION } from "./data/changelog";
 import Icon from "./components/Icon";
 import PushNotificationSettings from "./components/PushNotificationSettings";
+import PinSettings from "./components/PinSettings";
 import UnrecordedUsageBanner from "./components/UnrecordedUsageBanner";
 import {
   apiFetch,
@@ -42,16 +43,51 @@ import {
 
 const isTokenValid = (token) => Boolean(token) && !isTokenExpired(token);
 
+const EMPTY_USER = {
+  id: null,
+  username: "",
+  firstName: "",
+  role: "",
+  hospitalId: 1,
+};
+
+// =========================================================
+// Restore JWT Session หลัง Refresh / F5
+// อ่านครั้งเดียวเป็นค่าเริ่มต้นของ state (ไม่ต้อง setState ใน useEffect)
+// =========================================================
+function readSavedSession() {
+  try {
+    const savedSession = localStorage.getItem(AUTH_STORAGE_KEY);
+
+    if (!savedSession) return null;
+
+    const session = JSON.parse(savedSession);
+
+    if (!session?.token || !session?.user) {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+      return null;
+    }
+
+    if (!isTokenValid(session.token)) {
+      localStorage.removeItem(AUTH_STORAGE_KEY);
+      return null;
+    }
+
+    return session;
+  } catch (error) {
+    console.error("Unable to restore authentication session:", error);
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    return null;
+  }
+}
+
 function App() {
-  const [isLoggedIn, setIsLoggedIn] = useState(false);
-  const [currentUser, setCurrentUser] = useState({
-    id: null,
-    username: "",
-    firstName: "",
-    role: "",
-    hospitalId: 1,
-  });
-  const [authToken, setAuthToken] = useState(null);
+  const [initialSession] = useState(readSavedSession);
+  const [isLoggedIn, setIsLoggedIn] = useState(() => Boolean(initialSession));
+  const [currentUser, setCurrentUser] = useState(
+    () => initialSession?.user || EMPTY_USER,
+  );
+  const [authToken, setAuthToken] = useState(() => initialSession?.token || null);
   const [currentTab, setCurrentTab] = useState("dashboard");
   const [toastMessage, setToastMessage] = useState("");
   const [barcodeQuery, setBarcodeQuery] = useState("");
@@ -95,42 +131,14 @@ function App() {
   };
 
   // =========================================================
-  // Restore JWT Session หลัง Refresh / F5
-  // =========================================================
-  useEffect(() => {
-    try {
-      const savedSession = localStorage.getItem(AUTH_STORAGE_KEY);
-
-      if (!savedSession) return;
-
-      const session = JSON.parse(savedSession);
-
-      if (!session?.token || !session?.user) {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        return;
-      }
-
-      if (!isTokenValid(session.token)) {
-        localStorage.removeItem(AUTH_STORAGE_KEY);
-        return;
-      }
-
-      setAuthToken(session.token);
-      setCurrentUser(session.user);
-      setIsLoggedIn(true);
-    } catch (error) {
-      console.error("Unable to restore authentication session:", error);
-      localStorage.removeItem(AUTH_STORAGE_KEY);
-    }
-  }, []);
-
-  // =========================================================
   // Global 401 handler from apiClient
   // =========================================================
+  // useEffectEvent: เรียก handleUnauthorized ตัวล่าสุดเสมอ โดยไม่ต้องผูก listener ใหม่ทุก render
+  const onUnauthorized = useEffectEvent(() => {
+    handleUnauthorized();
+  });
+
   useEffect(() => {
-    const onUnauthorized = () => {
-      handleUnauthorized();
-    };
 
     window.addEventListener("crhrbu:unauthorized", onUnauthorized);
     return () =>
@@ -241,19 +249,25 @@ function App() {
       });
   };
 
+  // useEffectEvent: polling เรียกฟังก์ชันดึงข้อมูลตัวล่าสุด โดยเริ่ม polling ใหม่เฉพาะเมื่อ login/token/รพ. เปลี่ยน (เหมือนเดิม)
+  const refreshMainData = useEffectEvent(() => {
+    fetchPendingRequests();
+    fetchRealHospitalsStock();
+    fetchRefillUnreadCount();
+    fetchExchangeBadgeCount();
+  });
+
+  const refreshUnrecordedOverdueCount = useEffectEvent(() => {
+    fetchUnrecordedOverdueCount();
+  });
+
   useEffect(() => {
     if (isLoggedIn && authToken) {
-      fetchPendingRequests();
-      fetchRealHospitalsStock();
-      fetchRefillUnreadCount();
-      fetchExchangeBadgeCount();
+      refreshMainData();
 
       // 🔄 Polling ข้อมูลหลักทุก 5 วินาที
       const timer = setInterval(() => {
-        fetchPendingRequests();
-        fetchRealHospitalsStock();
-        fetchRefillUnreadCount();
-        fetchExchangeBadgeCount();
+        refreshMainData();
       }, 5000);
 
       return () => clearInterval(timer);
@@ -263,8 +277,8 @@ function App() {
   // จุดเตือนถุงค้างบันทึก: โหลดตอนเข้าสู่ระบบ แล้วทุก 5 นาที (ช้ากว่า polling หลัก เพราะตัวเลขเปลี่ยนไม่บ่อย)
   useEffect(() => {
     if (isLoggedIn && authToken) {
-      const first = setTimeout(fetchUnrecordedOverdueCount, 0);
-      const timer = setInterval(fetchUnrecordedOverdueCount, 5 * 60 * 1000);
+      const first = setTimeout(() => refreshUnrecordedOverdueCount(), 0);
+      const timer = setInterval(() => refreshUnrecordedOverdueCount(), 5 * 60 * 1000);
       return () => {
         clearTimeout(first);
         clearInterval(timer);
@@ -549,6 +563,8 @@ function App() {
           </div>
 
           <PushNotificationSettings showToast={showToast} />
+
+          <PinSettings showToast={showToast} />
 
           <button
             className="logout-btn"

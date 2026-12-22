@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import Icon from "./Icon";
 import { apiFetch } from "../api/apiClient";
 
@@ -130,35 +130,61 @@ export default function BloodDemandShortageReport({ apiBaseUrl, currentUser, hos
   const [endDate, setEndDate] = useState(() => dateInput(new Date()));
   const [selectedHospitalId, setSelectedHospitalId] = useState("");
   const [reportData, setReportData] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  // "กำลังโหลด" / ข้อความ error คำนวณจากชุดตัวกรองปัจจุบัน (requestKey) แทนการ setState ใน useEffect
+  const requestKey = [apiBaseUrl, startDate, endDate, isHubAdmin ? selectedHospitalId : ""].join("|");
+  const [manualLoading, setManualLoading] = useState(false);
+  const [settledKey, setSettledKey] = useState(null);
+  const [errorState, setErrorState] = useState({ key: null, message: "" });
+  const loading = manualLoading || settledKey !== requestKey;
+  const error = !manualLoading && errorState.key === requestKey ? errorState.message : "";
   const [activeTab, setActiveTab] = useState("requests");
   const [hospitalSearch, setHospitalSearch] = useState("");
   const [hospitalSort, setHospitalSort] = useState({ field: "totalRequested", direction: "desc" });
 
-  const fetchReport = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
+  // ดึงรายงาน (setState หลัง await เท่านั้น); isActive กันผลของตัวกรองเก่ามาทับผลใหม่
+  const loadReport = useCallback((key, isActive = () => true) => Promise.resolve()
+    .then(async () => {
       const params = new URLSearchParams({ startDate, endDate, limit: "2000" });
       if (isHubAdmin && selectedHospitalId) params.set("hospitalId", selectedHospitalId);
       const response = await apiFetch(`${apiBaseUrl}/api/reports/blood-demand-shortage?${params.toString()}`);
       const body = await response.json().catch(() => ({}));
       if (!response.ok || !body?.success) throw new Error(body?.message || body?.error || `โหลดรายงานไม่สำเร็จ (HTTP ${response.status})`);
+      return body;
+    })
+    .then((body) => {
+      if (!isActive()) return;
       setReportData(body);
-    } catch (fetchError) {
+      setErrorState({ key, message: "" });
+    })
+    .catch((fetchError) => {
+      if (!isActive()) return;
       setReportData(null);
-      setError(fetchError?.message || "เกิดข้อผิดพลาดในการโหลดรายงาน");
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBaseUrl, endDate, isHubAdmin, selectedHospitalId, startDate]);
+      setErrorState({ key, message: fetchError?.message || "เกิดข้อผิดพลาดในการโหลดรายงาน" });
+    })
+    .finally(() => {
+      if (isActive()) setSettledKey(key);
+    }), [apiBaseUrl, endDate, isHubAdmin, selectedHospitalId, startDate]);
 
-  useEffect(() => { void fetchReport(); }, [fetchReport]);
+  // ปุ่ม "โหลดรายงาน" / "ลองอีกครั้ง"
+  const fetchReport = async () => {
+    setManualLoading(true);
+    try {
+      await loadReport(requestKey);
+    } finally {
+      setManualLoading(false);
+    }
+  };
+
+  // โหลดอัตโนมัติเมื่อเปิดหน้าและเมื่อเปลี่ยนตัวกรอง (เหมือนเดิม)
+  useEffect(() => {
+    let active = true;
+    void loadReport(requestKey, () => active);
+    return () => { active = false; };
+  }, [loadReport, requestKey]);
 
   const kpi = reportData?.kpi || {};
   const requests = reportData?.requests || [];
-  const byHospital = reportData?.byHospital || [];
+  const byHospital = useMemo(() => reportData?.byHospital || [], [reportData]);
   const byBloodGroup = reportData?.byBloodGroup || [];
   const byProduct = reportData?.byProduct || [];
   const monthlyTrend = reportData?.monthlyTrend || [];

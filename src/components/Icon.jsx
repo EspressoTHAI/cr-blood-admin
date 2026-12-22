@@ -1,4 +1,3 @@
-import React from "react";
 
 import alarmClockIcon from "../assets/icons/alarm-clock.png";
 import bellIcon from "../assets/icons/bell.png";
