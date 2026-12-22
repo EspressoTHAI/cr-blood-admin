@@ -4,6 +4,71 @@ import "./Login.css";
 import bloodDropIcon from "../assets/icons/blood-drop.png";
 import warningIcon from "../assets/icons/warning.png";
 import Icon from "../components/Icon";
+import PinPad from "../components/PinPad";
+
+// ข้อความเมื่อ Provider callback ส่งกลับมาพร้อม ?error=
+const PROVIDER_ERROR_MESSAGES = {
+  pending_approval: {
+    title: "บัญชีกำลังรอการอนุมัติ",
+    message: "บัญชีของคุณถูกส่งคำขอเข้าใช้งานแล้ว และกำลังรอผู้ดูแลระบบอนุมัติ",
+  },
+  account_rejected: {
+    title: "บัญชีไม่ได้รับการอนุมัติ",
+    message: "บัญชีของคุณไม่ได้รับการอนุมัติ กรุณาติดต่อผู้ดูแลระบบ",
+  },
+  account_not_approved: {
+    title: "บัญชียังไม่ได้รับอนุมัติ",
+    message: "บัญชีของคุณยังไม่ได้รับอนุมัติ กรุณารอผู้ดูแลระบบดำเนินการ",
+  },
+  // ขั้นที่ 1 ด้วย QR ThaiD
+  thaid_no_account: {
+    title: "ไม่พบบัญชี CRHRBU",
+    message:
+      "ไม่พบบัญชี CRHRBU ที่ตรงกับเลขประจำตัวประชาชนของคุณ กรุณาลงทะเบียนด้วย Provider Authentication หรือติดต่อผู้ดูแลระบบ",
+  },
+  thaid_cancelled: {
+    title: "ยกเลิกการยืนยันตัวตน",
+    message: "ไม่ได้ยืนยันตัวตนในแอป ThaiD กรุณาลองใหม่",
+  },
+  thaid_failed: {
+    title: "ยืนยันตัวตนด้วย ThaiD ไม่สำเร็จ",
+    message: "ไม่สามารถยืนยันตัวตนด้วย ThaiD ได้ กรุณาลองใหม่ หรือใช้ Provider Authentication",
+  },
+  thaid_disabled: {
+    title: "ยังไม่เปิดใช้งาน ThaiD",
+    message: "ระบบยังไม่เปิดใช้งานการยืนยันตัวตนด้วย ThaiD กรุณาใช้ Provider Authentication",
+  },
+  invalid_state: {
+    title: "คำขอยืนยันตัวตนหมดอายุ",
+    message: "คำขอยืนยันตัวตนหมดอายุหรือไม่ถูกต้อง กรุณาเริ่มยืนยันตัวตนใหม่",
+  },
+};
+
+const DEFAULT_PROVIDER_ERROR = {
+  title: "ยืนยันตัวตนไม่สำเร็จ",
+  message: "ไม่สามารถยืนยันตัวตนผ่าน Provider Authentication ได้ กรุณาลองใหม่",
+};
+
+// ค่าเริ่มต้นของ modal: ถ้า URL มี ?error= ให้เปิด modal ตั้งแต่ render แรก
+// (ไม่เรียก setState ใน useEffect)
+function getInitialModalConfig() {
+  const closed = { isOpen: false, title: "", message: "", type: "error" };
+  if (typeof window === "undefined") return closed;
+
+  const params = new URLSearchParams(window.location.search);
+  const isDevBypass =
+    import.meta.env.DEV && params.get("dev_bypass") === "true";
+  const error = params.get("error");
+  if (isDevBypass || !error) return closed;
+
+  const errorInfo = PROVIDER_ERROR_MESSAGES[error] || DEFAULT_PROVIDER_ERROR;
+  return {
+    isOpen: true,
+    title: errorInfo.title,
+    message: errorInfo.message,
+    type: "error",
+  };
+}
 
 function Login({ onLoginSuccess, apiBaseUrl }) {
   const [loginForm, setLoginForm] = useState({ username: "", password: "" });
@@ -12,18 +77,23 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
   const [verificationId, setVerificationId] = useState("");
   const [providerProfile, setProviderProfile] = useState(null);
   const [isNewUser, setIsNewUser] = useState(false);
+  // ขั้นที่ 2: เลือก Username + Password หรือ PIN (PIN แสดงเฉพาะคนที่ตั้งไว้แล้ว)
+  const [displayName, setDisplayName] = useState("");
+  const [hasPin, setHasPin] = useState(false);
+  const [step2Mode, setStep2Mode] = useState("password");
+  const [pin, setPin] = useState("");
+  // วิธียืนยันตัวตนขั้นที่ 1 (Provider / ThaiD) และปุ่ม ThaiD แสดงเมื่อ API เปิดใช้งาน
+  const [verifyMethod, setVerifyMethod] = useState("Provider");
+  // [ThaiD ปิดไว้ก่อน 22/12/2569] ใช้ QR MyMOPH ผ่าน Provider Authentication แทน (ไม่ต้องใช้ OTP)
+  // เปิดคืน: เอา comment ออกทั้ง 3 จุดที่ติดป้าย [ThaiD ปิดไว้ก่อน] ในไฟล์นี้ + ตั้ง ThaiD:Enabled=true ที่ API
+  // const [thaidEnabled, setThaidEnabled] = useState(false);
   const [registrationForm, setRegistrationForm] = useState({
     username: "",
     password: "",
     confirmPassword: "",
   });
   const [registrationSubmitted, setRegistrationSubmitted] = useState(false);
-  const [modalConfig, setModalConfig] = useState({
-    isOpen: false,
-    title: "",
-    message: "",
-    type: "error",
-  });
+  const [modalConfig, setModalConfig] = useState(getInitialModalConfig);
 
   const closeModal = () =>
     setModalConfig((prev) => ({ ...prev, isOpen: false }));
@@ -35,6 +105,21 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
     [profile?.firstname_th, profile?.lastname_th].filter(Boolean).join(" ") ||
     profile?.name_eng ||
     "บุคลากร";
+
+  const shownName = displayName || getName(providerProfile);
+
+  // เก็บผลขั้นที่ 1 จาก /api/provider-auth/status (ไม่มี profile ทั้งก้อนแล้ว)
+  const applyVerificationStatus = (data, id) => {
+    setProviderProfile(data.profile || null);
+    setDisplayName(data.displayName || "");
+    setVerifyMethod(data.method || "Provider");
+    setVerificationId(id);
+    setProviderVerified(true);
+    setIsNewUser(data.isNewUser === true);
+    setHasPin(data.hasPin === true);
+    setStep2Mode(data.hasPin === true ? "pin" : "password");
+    setPin("");
+  };
 
   // กลับมาจาก Provider แล้ว "ยังไม่ Login" เพียงเปิดด่านชั้นที่ 2 ให้กรอก Username/Password
   useEffect(() => {
@@ -73,10 +158,7 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
             );
           }
 
-          setProviderProfile(data.profile || null);
-          setVerificationId(devVerificationId);
-          setProviderVerified(true);
-          setIsNewUser(data.isNewUser === true);
+          applyVerificationStatus(data, devVerificationId);
 
           // ซ่อน dev_bypass จาก Address Bar
           // แต่เก็บ verificationId ไว้ใน React state สำหรับ Login
@@ -109,30 +191,8 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
     const error = params.get("error");
 
     if (error) {
+      // modal แจ้ง error เปิดไว้แล้วจากค่าเริ่มต้น (getInitialModalConfig) เหลือแค่ซ่อน error จาก address bar
       window.history.replaceState({}, document.title, window.location.pathname);
-
-      const errorMessages = {
-        pending_approval: {
-          title: "บัญชีกำลังรอการอนุมัติ",
-          message: "บัญชีของคุณถูกส่งคำขอเข้าใช้งานแล้ว และกำลังรอผู้ดูแลระบบอนุมัติ",
-        },
-        account_rejected: {
-          title: "บัญชีไม่ได้รับการอนุมัติ",
-          message: "บัญชีของคุณไม่ได้รับการอนุมัติ กรุณาติดต่อผู้ดูแลระบบ",
-        },
-        account_not_approved: {
-          title: "บัญชียังไม่ได้รับอนุมัติ",
-          message: "บัญชีของคุณยังไม่ได้รับอนุมัติ กรุณารอผู้ดูแลระบบดำเนินการ",
-        },
-      };
-
-      const errorInfo =
-        errorMessages[error] || {
-          title: "ยืนยันตัวตนไม่สำเร็จ",
-          message: "ไม่สามารถยืนยันตัวตนผ่าน Provider Authentication ได้ กรุณาลองใหม่",
-        };
-
-      showErrorModal(errorInfo.message, errorInfo.title);
       return;
     }
 
@@ -156,10 +216,7 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
           );
         }
 
-        setProviderProfile(data.profile || null);
-        setVerificationId(id);
-        setProviderVerified(true);
-        setIsNewUser(data.isNewUser === true);
+        applyVerificationStatus(data, id);
 
         // ซ่อน token จาก address bar แต่เก็บไว้ใน React state สำหรับ Login ชั้นที่ 2
         window.history.replaceState(
@@ -191,6 +248,27 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
   const handleProviderLogin = () => {
     window.location.href = `${apiBaseUrl}/api/provider-auth/login`;
   };
+
+  // [ThaiD ปิดไว้ก่อน 22/12/2569]
+  // ตรวจว่า API เปิดใช้งาน ThaiD หรือไม่ (ไม่พร้อม/เรียกไม่ได้ = ไม่แสดงปุ่ม)
+  // useEffect(() => {
+  //   let isActive = true;
+  //   apiFetch(`${apiBaseUrl}/api/thaid/config`, { skipAuth: true })
+  //     .then((response) => (response.ok ? response.json() : null))
+  //     .then((data) => {
+  //       if (isActive) setThaidEnabled(data?.enabled === true);
+  //     })
+  //     .catch(() => {
+  //       if (isActive) setThaidEnabled(false);
+  //     });
+  //   return () => {
+  //     isActive = false;
+  //   };
+  // }, [apiBaseUrl]);
+  //
+  // const handleThaidLogin = () => {
+  //   window.location.href = `${apiBaseUrl}/api/thaid/login`;
+  // };
 
   const handleRegisterSubmit = async (e) => {
     e.preventDefault();
@@ -265,7 +343,72 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
     setIsNewUser(false);
     setVerificationId("");
     setProviderProfile(null);
+    setDisplayName("");
+    setHasPin(false);
+    setStep2Mode("password");
+    setPin("");
+    setLoginForm({ username: "", password: "" });
     setRegistrationForm({ username: "", password: "", confirmPassword: "" });
+  };
+
+  // ล็อก (ผิดครบ 5 ครั้ง) หรือผลขั้นที่ 1 หมดอายุ/ใช้ไม่ได้ → ต้องเริ่มขั้นที่ 1 ใหม่
+  const handleStep2Error = (data, fallbackMessage) => {
+    const message = data?.message || fallbackMessage;
+    if (data?.code === "locked" || data?.code === "verification_required") {
+      handleBackToProviderLogin();
+      showErrorModal(
+        message,
+        data.code === "locked" ? "บัญชีถูกล็อกชั่วคราว" : "กรุณายืนยันตัวตนใหม่",
+      );
+      return;
+    }
+    setPin("");
+    showErrorModal(message);
+  };
+
+  const handlePinSubmit = async (pinValue) => {
+    const value = (pinValue ?? pin).trim();
+
+    if (!providerVerified || !verificationId) {
+      showErrorModal(
+        "กรุณายืนยันตัวตนผ่าน Provider Authentication ก่อนเข้าสู่ระบบ",
+        "ยังไม่ได้ยืนยันตัวตน",
+      );
+      return;
+    }
+
+    if (!/^\d{6}$/.test(value)) {
+      showErrorModal("กรุณากรอก PIN ตัวเลข 6 หลัก", "ข้อมูลไม่ครบถ้วน");
+      return;
+    }
+
+    if (isLoading) return;
+    setIsLoading(true);
+
+    try {
+      const response = await apiFetch(`${apiBaseUrl}/api/auth/login-pin`, {
+        method: "POST",
+        skipAuth: true,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ verificationId, pin: value }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        handleStep2Error(data, "ไม่สามารถเข้าสู่ระบบด้วย PIN ได้");
+        return;
+      }
+
+      setPin("");
+      onLoginSuccess(data);
+    } catch (err) {
+      console.error("PIN Login Error:", err);
+      setPin("");
+      showErrorModal(err.message || "เกิดข้อผิดพลาดในการเชื่อมต่อกับเซิร์ฟเวอร์");
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleLoginSubmit = async (e) => {
@@ -303,7 +446,9 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
       const data = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(data.message || "ไม่สามารถเข้าสู่ระบบได้");
+        setLoginForm((prev) => ({ ...prev, password: "" }));
+        handleStep2Error(data, "ไม่สามารถเข้าสู่ระบบได้");
+        return;
       }
 
       // ไม่เก็บ Password ไว้ใน React state หลัง Login สำเร็จ
@@ -363,6 +508,24 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                 "ยืนยันตัวตนผ่าน Provider Authentication"
               )}
             </button>
+            {/* [ThaiD ปิดไว้ก่อน 22/12/2569]
+            {thaidEnabled && (
+              <>
+                <div className="crhrbu-step1-divider">หรือ</div>
+                <button
+                  type="button"
+                  className="crhrbu-thaid-btn"
+                  onClick={handleThaidLogin}
+                  disabled={isLoading}
+                >
+                  <Icon name="shield" size={16} /> สแกน QR ด้วยแอป ThaiD
+                </button>
+                <div className="crhrbu-thaid-note">
+                  ใช้ได้เฉพาะผู้ที่มีบัญชี CRHRBU แล้ว (เทียบเลขประจำตัวประชาชน)
+                </div>
+              </>
+            )}
+            */}
             <div
               style={{
                 marginTop: "12px",
@@ -402,7 +565,7 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                     <span>ส่งคำขอสมัครใช้งานแล้ว</span>
                   </div>
                   <br />
-                  <strong>{getName(providerProfile)}</strong>
+                  <strong>{shownName}</strong>
                 </>
               ) : verificationId === "LOCAL-DEV" ? (
                 <>
@@ -417,7 +580,7 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                     <span>Local Development Mode</span>
                   </div>
                   <br />
-                  <strong>{getName(providerProfile)}</strong>
+                  <strong>{shownName}</strong>
                   <br />
                   <span style={{ color: "#4b5563" }}>
                     เข้าสู่ระบบด้วยบัญชี CRHRBU สำหรับการพัฒนา
@@ -433,10 +596,14 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                     }}
                   >
                     <Icon name="check" size={15} />
-                    <span>ยืนยันตัวตนผ่าน Provider Authentication สำเร็จ</span>
+                    <span>
+                      {verifyMethod === "ThaiD"
+                        ? "ยืนยันตัวตนด้วยแอป ThaiD สำเร็จ"
+                        : "ยืนยันตัวตนผ่าน Provider Authentication สำเร็จ"}
+                    </span>
                   </div>
                   <br />
-                  <strong>{getName(providerProfile)}</strong>
+                  <strong>{shownName}</strong>
                   <br />
                   <span style={{ color: "#4b5563" }}>
                     {isNewUser
@@ -561,6 +728,62 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                 </button>
               </form>
             ) : (
+              <>
+              {hasPin && verificationId !== "LOCAL-DEV" && (
+                <div className="crhrbu-step2-tabs" role="tablist">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={step2Mode === "pin"}
+                    className={`crhrbu-step2-tab${step2Mode === "pin" ? " is-active" : ""}`}
+                    onClick={() => setStep2Mode("pin")}
+                    disabled={isLoading}
+                  >
+                    PIN 6 หลัก
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={step2Mode === "password"}
+                    className={`crhrbu-step2-tab${step2Mode === "password" ? " is-active" : ""}`}
+                    onClick={() => setStep2Mode("password")}
+                    disabled={isLoading}
+                  >
+                    Username + Password
+                  </button>
+                </div>
+              )}
+
+              {hasPin && step2Mode === "pin" && verificationId !== "LOCAL-DEV" ? (
+                <form
+                  className="minimal-login-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    handlePinSubmit();
+                  }}
+                >
+                  <PinPad
+                    value={pin}
+                    onChange={setPin}
+                    onComplete={handlePinSubmit}
+                    disabled={isLoading}
+                  />
+                  <button
+                    type="submit"
+                    className="btn-minimal-submit"
+                    disabled={isLoading || pin.length !== 6}
+                  >
+                    {isLoading ? (
+                      <span className="spinner-loader"></span>
+                    ) : (
+                      "เข้าสู่ระบบด้วย PIN"
+                    )}
+                  </button>
+                  <div className="crhrbu-step2-note">
+                    ใส่รหัสผ่าน/PIN ผิดรวม 5 ครั้ง ระบบจะล็อกประมาณ 15 นาที
+                  </div>
+                </form>
+              ) : (
               <form onSubmit={handleLoginSubmit} className="minimal-login-form">
                 <div className="form-group-field">
                   <label>ชื่อบัญชีผู้ใช้งาน</label>
@@ -601,7 +824,24 @@ function Login({ onLoginSuccess, apiBaseUrl }) {
                     "เข้าสู่ระบบ CRHRBU"
                   )}
                 </button>
+                {verificationId !== "LOCAL-DEV" && (
+                  <div className="crhrbu-step2-note">
+                    ต้องเป็นบัญชีของ {shownName} ที่ยืนยันตัวตนในขั้นตอนที่ 1 เท่านั้น
+                  </div>
+                )}
               </form>
+              )}
+              <div className="crhrbu-step2-note">
+                <button
+                  type="button"
+                  className="crhrbu-step2-link"
+                  onClick={handleBackToProviderLogin}
+                  disabled={isLoading}
+                >
+                  ไม่ใช่คุณ? ยืนยันตัวตนใหม่
+                </button>
+              </div>
+              </>
             )}
           </>
         )}
