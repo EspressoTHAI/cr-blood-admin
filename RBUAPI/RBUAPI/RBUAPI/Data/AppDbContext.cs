@@ -53,6 +53,12 @@ namespace CrBloodBank.Api.Data
         // ข้อมูลเพิ่มเติมของรายการเติมเลือด (Scripts/003_create_patient_refill_details.sql)
         public DbSet<RBUAPI.Models.PatientRefillDetail> PatientRefillDetails { get; set; }
 
+        // ============================
+        // Login 2 ขั้น: PIN + ตัวนับรหัสผิด + ประวัติ (Scripts/004_create_auth_pins.sql)
+        // ============================
+        public DbSet<AuthUserPin> AuthUserPins { get; set; }
+        public DbSet<AuthLoginAudit> AuthLoginAudits { get; set; }
+
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);

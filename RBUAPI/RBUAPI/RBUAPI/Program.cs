@@ -148,7 +148,123 @@ builder.Services.AddHostedService<PatientRefillAlertBackgroundService>();
 builder.Services.AddHttpClient();
 builder.Services.AddMemoryCache();
 
+// ============================================================
+// Login 2 ขั้น: ตัวนับรหัสผิด / PIN / ประวัติการเข้าสู่ระบบ
+// ============================================================
+builder.Services.AddSingleton<AuthSecurityService>();
+
+// ============================================================
+// ขั้นที่ 1 ด้วย QR ThaiD (OpenID Connect) — ปิดจนกว่าจะตั้ง ThaiD:Enabled=true และใส่ ClientId/ClientSecret/RedirectUri
+// ============================================================
+builder.Services.AddHttpClient(ThaiDOidcService.HttpClientName, client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
+builder.Services.AddSingleton<ThaiDOidcService>();
+
+// ============================================================
+// Forwarded Headers: ให้ RemoteIpAddress เป็น IP จริงของผู้ใช้เมื่อ API อยู่หลัง reverse proxy
+// (ใช้กับ rate limit และ auth_login_audit)
+// - เชื่อ X-Forwarded-For เฉพาะจาก proxy ที่ระบุใน ForwardedHeaders:KnownProxies (IP)
+//   หรือ ForwardedHeaders:KnownNetworks (CIDR เช่น 10.0.0.0/8) + loopback (ค่าเริ่มต้นของ .NET)
+// - ไม่ได้ตั้งค่า = ไม่เชื่อ header จากเครื่องอื่น (กันการปลอม IP เพื่อหลบ rate limit)
+// - IIS (ASP.NET Core Module) ส่ง IP ผู้ใช้ให้อยู่แล้ว ต้องตั้งเฉพาะกรณีมี proxy อื่นอยู่หน้า IIS/Kestrel
+// ============================================================
+var forwardedProxies = builder.Configuration
+    .GetSection("ForwardedHeaders:KnownProxies")
+    .Get<string[]>() ?? Array.Empty<string>();
+var forwardedNetworks = builder.Configuration
+    .GetSection("ForwardedHeaders:KnownNetworks")
+    .Get<string[]>() ?? Array.Empty<string>();
+
+builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor;
+    options.ForwardLimit = 1;
+
+    foreach (var proxy in forwardedProxies.Where(x => !string.IsNullOrWhiteSpace(x)))
+    {
+        if (!System.Net.IPAddress.TryParse(proxy.Trim(), out var proxyIp))
+        {
+            throw new InvalidOperationException(
+                $"ForwardedHeaders:KnownProxies มีค่า IP ไม่ถูกต้อง: {proxy}");
+        }
+        options.KnownProxies.Add(proxyIp);
+    }
+
+    foreach (var network in forwardedNetworks.Where(x => !string.IsNullOrWhiteSpace(x)))
+    {
+        var parts = network.Trim().Split('/');
+        if (parts.Length != 2 ||
+            !System.Net.IPAddress.TryParse(parts[0], out var prefix) ||
+            !int.TryParse(parts[1], out var prefixLength) ||
+            prefixLength < 0 ||
+            prefixLength > (prefix.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? 128 : 32))
+        {
+            throw new InvalidOperationException(
+                $"ForwardedHeaders:KnownNetworks มีค่า CIDR ไม่ถูกต้อง: {network}");
+        }
+        options.KnownNetworks.Add(
+            new Microsoft.AspNetCore.HttpOverrides.IPNetwork(prefix, prefixLength));
+    }
+});
+
+// ============================================================
+// Rate limit เฉพาะ endpoint เข้าสู่ระบบ (แยกตาม IP)
+// ค่าเผื่อไว้สำหรับหลายเครื่องใน รพ. เดียวกันที่ออกเน็ตผ่าน IP เดียว
+// การกันเดารหัสรายบุคคลใช้ตัวนับรหัสผิด 5 ครั้งใน AuthSecurityService
+// ============================================================
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.ContentType = "application/json; charset=utf-8";
+        await context.HttpContext.Response.WriteAsJsonAsync(new
+        {
+            code = "rate_limited",
+            message = "มีการเข้าสู่ระบบจากเครือข่ายนี้ถี่เกินไป กรุณารอ 1 นาทีแล้วลองใหม่"
+        }, cancellationToken);
+    };
+
+    options.AddPolicy("auth", httpContext =>
+        System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 30,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+
+    options.AddPolicy("provider-auth", httpContext =>
+        System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(
+            httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 60,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0
+            }));
+});
+
 var app = builder.Build();
+
+// ต้องอยู่ก่อน middleware อื่นทั้งหมด เพื่อให้ทุกส่วนเห็น IP จริงของผู้ใช้
+app.UseForwardedHeaders();
+
+if (forwardedProxies.Length == 0 && forwardedNetworks.Length == 0)
+{
+    app.Logger.LogInformation(
+        "ForwardedHeaders: ไม่ได้ระบุ KnownProxies/KnownNetworks — เชื่อ X-Forwarded-For จาก loopback เท่านั้น");
+}
+else
+{
+    app.Logger.LogInformation(
+        "ForwardedHeaders: KnownProxies={Proxies} | KnownNetworks={Networks}",
+        string.Join(",", forwardedProxies),
+        string.Join(",", forwardedNetworks));
+}
 
 // ============================================================
 // CORS ต้องมาก่อน LOCAL-DEV Middleware
@@ -192,6 +308,8 @@ if (app.Environment.IsDevelopment())
         await next();
     });
 }
+
+app.UseRateLimiter();
 
 app.UseAuthentication();
 app.UseAuthorization();

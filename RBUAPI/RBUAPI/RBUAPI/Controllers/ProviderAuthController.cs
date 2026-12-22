@@ -14,6 +14,12 @@ namespace RBUAPI.Controllers
         public DateTime VerifiedAtUtc { get; init; }
         // เพิ่มฟิลด์สำหรับเช็คว่าเป็น User ใหม่ที่ต้องกำหนด Username/Password
         public bool IsNewUser { get; init; }
+        // users.id ของคนที่ผ่านขั้นที่ 1 — ขั้นที่ 2 ต้องเป็นบัญชีนี้เท่านั้น (null เมื่อ IsNewUser)
+        public int? UserId { get; init; }
+        // วิธียืนยันตัวตนขั้นที่ 1: Provider / MyMOPH / ThaiD
+        public string Method { get; init; } = "Provider";
+        // ชื่อ-สกุลสำหรับแสดงหน้าล็อกอิน (ไม่ส่ง profile ทั้งก้อนกลับไปหน้าบ้าน)
+        public string DisplayName { get; init; } = string.Empty;
     }
 
     // เพิ่มคลาสสำหรับรับข้อมูลลงทะเบียนใหม่
@@ -26,6 +32,7 @@ namespace RBUAPI.Controllers
 
     [ApiController]
     [Route("api/provider-auth")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("provider-auth")]
     public class ProviderAuthController : ControllerBase
     {
         private readonly IConfiguration _configuration;
@@ -104,6 +111,16 @@ namespace RBUAPI.Controllers
                 }
                 _cache.Remove(cacheKey);
             }
+            else if (_configuration.GetValue<bool>("ProviderAuth:RequireState"))
+            {
+                // เปิดบังคับเมื่อยืนยันแล้วว่า Hospital Platform ส่ง state กลับมาที่ callback
+                return RedirectOrBadRequest(loginUrl, "invalid_state", "ไม่พบ OAuth state");
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Provider callback ไม่มี state (ProviderAuth:RequireState=false) — ตรวจว่า Hospital Platform ส่ง state กลับมาหรือไม่ แล้วเปิด RequireState");
+            }
 
             try
             {
@@ -155,7 +172,10 @@ namespace RBUAPI.Controllers
                         Verified = true,
                         Profile = providerProfile,
                         VerifiedAtUtc = DateTime.UtcNow,
-                        IsNewUser = true
+                        IsNewUser = true,
+                        UserId = null,
+                        Method = "Provider",
+                        DisplayName = BuildDisplayName(providerProfile, null)
                     };
 
                     _cache.Set(
@@ -174,7 +194,7 @@ namespace RBUAPI.Controllers
                     {
                         verified = true,
                         verificationId = verificationIdNew,
-                        profile = providerProfile,
+                        displayName = verificationNew.DisplayName,
                         isNewUser = true
                     });
                 }
@@ -221,7 +241,10 @@ namespace RBUAPI.Controllers
                     Verified = true,
                     Profile = providerProfile,
                     VerifiedAtUtc = DateTime.UtcNow,
-                    IsNewUser = false
+                    IsNewUser = false,
+                    UserId = user.Id,
+                    Method = "Provider",
+                    DisplayName = BuildDisplayName(providerProfile, user)
                 };
 
                 _cache.Set(
@@ -235,7 +258,7 @@ namespace RBUAPI.Controllers
                     {
                         verified = true,
                         verificationId,
-                        profile = providerProfile,
+                        displayName = verification.DisplayName,
                         isNewUser = false
                     });
                 }
@@ -388,20 +411,60 @@ namespace RBUAPI.Controllers
             return null;
         }
 
+        private static string BuildDisplayName(JsonElement profile, User? user)
+        {
+            var name = GetString(profile, "name_th");
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = string.Join(" ", new[] { GetString(profile, "firstname_th"), GetString(profile, "lastname_th") }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+            }
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = string.Join(" ", new[]
+                    {
+                        GetString(profile, "first_name") ?? GetString(profile, "firstname"),
+                        GetString(profile, "last_name") ?? GetString(profile, "lastname")
+                    }
+                    .Where(x => !string.IsNullOrWhiteSpace(x)));
+            }
+            if (string.IsNullOrWhiteSpace(name) && user != null)
+            {
+                name = $"{user.FirstName} {user.LastName}".Trim();
+            }
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                name = GetString(profile, "name_eng");
+            }
+            return string.IsNullOrWhiteSpace(name) ? "บุคลากร" : name.Trim();
+        }
+
         [HttpGet("status/{verificationId}")]
-        public IActionResult GetStatus(string verificationId)
+        public async Task<IActionResult> GetStatus(
+            string verificationId,
+            [FromServices] CrBloodBank.Api.Services.AuthSecurityService authSecurity)
         {
             if (!_cache.TryGetValue<ProviderVerificationRecord>($"provider_verification_{verificationId}", out var verification) || verification == null)
             {
                 return NotFound(new { verified = false, message = "ไม่พบข้อมูลการยืนยัน หรือข้อมูลหมดอายุ" });
             }
 
+            // ใช้แสดงตัวเลือก PIN ในขั้นที่ 2 เฉพาะคนที่ตั้ง PIN แล้ว
+            var hasPin = false;
+            if (!verification.IsNewUser && verification.UserId.HasValue)
+            {
+                hasPin = await authSecurity.HasPinAsync(verification.UserId.Value) == true;
+            }
+
+            // คืนเฉพาะข้อมูลที่หน้าล็อกอินต้องใช้ ไม่คืน profile ของ Provider ทั้งก้อน
             return Ok(new
             {
                 verified = verification.Verified,
-                verifiedAt = verification.VerifiedAtUtc,
-                profile = verification.Profile,
-                isNewUser = verification.IsNewUser // คืนค่ากลับไปบอก Frontend ด้วย
+                isNewUser = verification.IsNewUser, // คืนค่ากลับไปบอก Frontend ด้วย
+                displayName = verification.DisplayName,
+                method = verification.Method,
+                hasPin,
+                expiresAt = verification.VerifiedAtUtc.AddMinutes(verification.IsNewUser ? 15 : 10)
             });
         }
 
